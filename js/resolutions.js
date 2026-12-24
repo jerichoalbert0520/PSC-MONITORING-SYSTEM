@@ -1,0 +1,3 @@
+PSC.register('resolutions',{title:'Resolutions Passed',one:'resolution',title1:'title',cols:['number','title','date','author','status'],
+ fields:[F('number','Resolution Number',R),F('title','Resolution Title',R),F('date','Date Passed',{type:'date',req:1}),F('description','Description',{type:'textarea'}),F('author','Proponent / Author',R),F('session','Session or Meeting Reference',{ref:'sessions'}),F('status','Status',{req:1,options:['Passed','Pending Implementation','Implemented']}),F('remarks','Remarks',{type:'textarea'}),F('file','Attached Document',{type:'file'})],
+ check:(r,o)=>o.some(x=>x.number===r.number)&&'Resolution number already exists.'});

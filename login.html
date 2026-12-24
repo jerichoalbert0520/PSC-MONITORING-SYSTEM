@@ -1,0 +1,189 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PSC Monitoring System</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&family=Source+Serif+4:wght@600&display=swap"><link rel="stylesheet" href="css/style.css"><link rel="stylesheet" href="css/responsive.css"></head>
+<body class="login">
+<div class="auth-card">
+  <h1>PSC Monitoring System</h1>
+
+  <form id="f">
+    <label>Username<input name="u" required autocomplete="username" placeholder="Enter username"></label>
+    <label>Password
+      <span class="pw-wrap">
+        <input name="p" type="password" required autocomplete="current-password" placeholder="Enter password">
+        <button type="button" class="pw-eye" aria-label="Show password" title="Show password"></button>
+      </span>
+    </label>
+    <button type="submit">Log in</button>
+    <p id="err" role="alert"></p>
+    <p id="ok" role="status"></p>
+    <p class="auth-switch">Don't have an account? <a href="#" id="go-reg">Register here</a></p>
+    <small class="auth-demo">Demo: admin / admin123, staff / staff123, viewer / viewer123</small>
+  </form>
+
+  <form id="rf" hidden>
+    <label>Username *<input name="u" required autocomplete="username" placeholder="Choose a username"></label>
+    <label>Password *
+      <span class="pw-wrap">
+        <input name="p" type="password" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters">
+        <button type="button" class="pw-eye" aria-label="Show password" title="Show password"></button>
+      </span>
+    </label>
+    <label>Confirm Password *
+      <span class="pw-wrap">
+        <input name="p2" type="password" required minlength="8" autocomplete="new-password" placeholder="Re-enter password">
+        <button type="button" class="pw-eye" aria-label="Show password" title="Show password"></button>
+      </span>
+    </label>
+    <label>Full Name *<input name="name" required autocomplete="name" placeholder="e.g. Maria Santos"></label>
+    <label>Position / Designation *
+      <select name="position" required>
+        <option value="">Select Position / Designation</option>
+        <option value="Chief Statistical Specialist">Chief Statistical Specialist</option>
+        <option value="Supervising Statistical Specialist">Supervising Statistical Specialist</option>
+        <option value="Statistical Specialist II">Statistical Specialist II</option>
+        <option value="Statistical Specialist I">Statistical Specialist I</option>
+        <option value="Senior Statistical Analyst">Senior Statistical Analyst</option>
+        <option value="Statistical Analyst">Statistical Analyst</option>
+        <option value="Statistical Assistant">Statistical Assistant</option>
+        <option value="Information Officer I">Information Officer I</option>
+        <option value="Registration Officer IV">Registration Officer IV</option>
+        <option value="Registration Officer III">Registration Officer III</option>
+        <option value="Registration Officer II">Registration Officer II</option>
+        <option value="Registration Officer I">Registration Officer I</option>
+        <option value="Administrative Officer">Administrative Officer</option>
+        <option value="Accountant">Accountant</option>
+        <option value="Administrative Assistant">Administrative Assistant</option>
+        <option value="Clerk">Clerk</option>
+        <option value="Driver">Driver</option>
+        <option value="Utility Worker">Utility Worker</option>
+      </select>
+    </label>
+    <label>Office *
+      <select name="office" required>
+        <option value="">Select Office</option>
+        <option value="Provincial Statistical Office (PSO)">Provincial Statistical Office (PSO)</option>
+        <option value="Civil Registry System (CRS)">Civil Registry System (CRS)</option>
+        <option value="Philippine Identification System (PhilSys)">Philippine Identification System (PhilSys)</option>
+        <option value="Statistical Operations and Coordination">Statistical Operations and Coordination</option>
+        <option value="Statistical Information Services">Statistical Information Services</option>
+      </select>
+    </label>
+    <label>Committee
+      <select name="district">
+        <option value="">Select Committee</option>
+        <option value="Provincial Statistics Committee (PSC)">Provincial Statistics Committee (PSC)</option>
+        <option value="Regional Statistics Committee (RSC)">Regional Statistics Committee (RSC)</option>
+      </select>
+    </label>
+    <label>Contact Number *<input name="phone" type="tel" required placeholder="e.g. 09171234567"></label>
+    <label>Email Address *<input name="email" type="email" required autocomplete="email" placeholder="e.g. name@example.com"></label>
+    <button type="submit">Create Account</button>
+    <p id="rerr" role="alert"></p>
+    <p class="auth-switch">Already have an account? <a href="#" id="go-login">Log in here</a></p>
+  </form>
+</div>
+
+<script src="js/storage.js"></script>
+<script>
+const EYE_OPEN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-3.17 4.49"/><path d="M1 1l22 22"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/></svg>';
+
+document.querySelectorAll('.pw-eye').forEach(btn=>{
+  btn.innerHTML=EYE_OPEN;
+  btn.onclick=()=>{
+    const inp=btn.previousElementSibling;
+    const show=inp.type==='password';
+    inp.type=show?'text':'password';
+    btn.innerHTML=show?EYE_OFF:EYE_OPEN;
+    btn.setAttribute('aria-label',show?'Hide password':'Show password');
+    btn.title=show?'Hide password':'Show password';
+  };
+});
+
+function setMode(mode){
+  const isReg=mode==='reg';
+  f.hidden=isReg;
+  rf.hidden=!isReg;
+  err.textContent='';
+  rerr.textContent='';
+  if(isReg)ok.textContent='';
+}
+
+function nextRepCode(reps){
+  const nums=reps.map(r=>/^\d+$/.test(String(r.code||'').trim())?parseInt(r.code,10):0);
+  let n=Math.max(reps.length, ...nums, 0)+1;
+  while(reps.some(r=>String(r.code||'').trim()===String(n)))n++;
+  return String(n);
+}
+
+document.getElementById('go-reg').onclick=e=>{e.preventDefault();setMode('reg')};
+document.getElementById('go-login').onclick=e=>{e.preventDefault();setMode('login')};
+
+f.onsubmit=async e=>{
+  e.preventDefault();
+  err.textContent='';ok.textContent='';
+  await DB.seed();
+  const uname=f.u.value.trim();
+  const h=await DB.hash(f.p.value);
+  const u=DB.get('users').find(x=>x.username.toLowerCase()===uname.toLowerCase()&&x.password===h);
+  if(!u)return err.textContent='Wrong username or password.';
+  sessionStorage.psc=u.id;
+  location='dashboard.html';
+};
+
+rf.onsubmit=async e=>{
+  e.preventDefault();
+  rerr.textContent='';
+  await DB.seed();
+  const username=rf.u.value.trim();
+  const pw=rf.p.value,pw2=rf.p2.value;
+  const name=rf.name.value.trim();
+  const position=rf.position.value.trim();
+  const office=rf.office.value.trim();
+  const district=rf.district.value.trim();
+  const phone=rf.phone.value.trim();
+  const email=rf.email.value.trim();
+
+  if(!username||!name||!position||!office||!phone||!email)return rerr.textContent='Please fill in all required fields.';
+  if(/\s/.test(username))return rerr.textContent='Username cannot contain spaces.';
+  if(pw.length<8)return rerr.textContent='Password needs at least 8 characters.';
+  if(pw!==pw2)return rerr.textContent='Passwords do not match.';
+
+  const users=DB.get('users');
+  if(users.some(x=>x.username.toLowerCase()===username.toLowerCase()))return rerr.textContent='Username already exists.';
+
+  const password=await DB.hash(pw);
+  const userId=DB.id();
+  const repId=DB.id();
+  const reps=DB.get('representatives');
+  const rep={
+    id:repId,
+    code:nextRepCode(reps),
+    name,
+    position,
+    office,
+    district,
+    phone,
+    email,
+    photo:null,
+    status:'Active',
+    userId
+  };
+  reps.push(rep);
+  if(!DB.set('representatives',reps))return;
+
+  users.push({id:userId,username,name,role:'Staff',password,repId});
+  if(!DB.set('users',users))return;
+
+  const act=DB.get('activity');
+  DB.set('activity',[{t:'Registered representative '+name,by:name,at:new Date().toLocaleString()},...act].slice(0,30));
+
+  rf.reset();
+  setMode('login');
+  f.u.value=username;
+  f.p.value='';
+  ok.textContent='Account created and posted to Representatives! You can now log in.';
+  f.p.focus();
+};
+
+DB.seed();
+</script>
+</body></html>
