@@ -2,20 +2,20 @@ const PSC={mods:{},user:null,state:{},
  register(k,c){this.mods[k]=c},
  esc:v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),
  isAdmin(){return this.user?.role==='Administrator'},
- canEdit(k){return (k==='users'||k==='sessions'||k==='representatives')?this.isAdmin():this.user.role!=='Viewer'},
+ canEdit(k){if(this.mods[k]?.readOnly)return false;return (k==='users'||k==='sessions'||k==='representatives'||k==='attendance')?this.isAdmin():this.user.role!=='Viewer'},
  canModify(k){return (k==='resolutions'||k==='motions')?this.isAdmin():this.canEdit(k)},
  toast(m,bad){const d=document.createElement('div');d.textContent=m;if(bad)d.className='bad';toast.append(d);setTimeout(()=>d.remove(),3000)},
  log(t){DB.set('activity',[{t,by:this.user.name,at:new Date().toLocaleString()},...DB.get('activity')].slice(0,30))},
  name(ref,id){const r=DB.get(ref).find(x=>x.id===id);return r?r[this.mods[ref].title1]:id?'(removed)':''},
- text(f,r){return f.ref?this.name(f.ref,r[f.k]):f.type==='file'?(r[f.k]?.name||''):String(r[f.k]??'').replace('T',' ')},
+ text(f,r){if(f.k==='date'&&f.type==='date')return String(r[f.k]??'').slice(0,10);if(f.k==='startTime'&&!r[f.k]&&String(r.date||'').includes('T'))return String(r.date).slice(11,16);return f.ref?this.name(f.ref,r[f.k]):f.type==='file'?(r[f.k]?.name||''):String(r[f.k]??'').replace('T',' ')},
  modal(html,noClose){dlg.innerHTML=html+(noClose?'':'<p><button type="button" class="alt" onclick="dlg.close()">Close</button></p>');if(!dlg.open)dlg.showModal()},
  form(k,row={},done){if(!(row.id?this.canModify(k):this.canEdit(k)))return this.toast('Only Administrators can perform this action.',1);const m=this.mods[k],e=this.esc;
-  const input=f=>{const v=row[f.k]??f.def??'',a=`name="${f.k}" ${f.req&&!(f.type==='password'&&row.id)&&!(f.type==='file'&&v)?'required':''}`;
-   if(f.options||f.ref){const o=f.ref?DB.get(f.ref).map(x=>[x.id,x[this.mods[f.ref].title1]]):f.options.map(x=>[x,x]);return `<select ${a}><option value="">Select</option>${o.map(([i,t])=>`<option value="${e(i)}" ${String(v)===String(i)?'selected':''}>${e(t)}</option>`).join('')}</select>`}
+  const input=f=>{let v=row[f.k]??f.def??'';if(f.type==='date'&&v)v=String(v).slice(0,10);if(f.k==='startTime'&&!v&&String(row.date||'').includes('T'))v=String(row.date).slice(11,16);const a=`name="${f.k}" ${f.req&&!(f.type==='password'&&row.id)&&!(f.type==='file'&&v)?'required':''}`;
+   if(f.options||f.ref){const raw=f.ref?DB.get(f.ref).map(x=>[x.id,x[this.mods[f.ref].title1]]):(typeof f.options==='function'?f.options():f.options).map(x=>[x,x]);const o=v&&!f.ref&&!raw.some(([i])=>String(i)===String(v))?[...raw,[v,v]]:raw;return `<select ${a}><option value="">Select</option>${o.map(([i,t])=>`<option value="${e(i)}" ${String(v)===String(i)?'selected':''}>${e(t)}</option>`).join('')}</select>`}
    if(f.type==='textarea')return `<textarea ${a} rows="3">${e(v)}</textarea>`;
    if(f.type==='file')return `<input type="file" ${a} accept="${f.accept||''}">${v?`<small>Current: ${e(v.name)}</small>`:''}`;
    return `<input type="${f.type||'text'}" ${a} value="${f.type==='password'?'':e(v)}">`};
-  this.modal(`<form id="ff"><h3>${row.id?'Edit':'Add'} ${m.one}</h3>${m.fields.map(f=>`<label>${f.label}${f.req?' *':''}${input(f)}</label>`).join('')}<button>Save</button></form>`);
+  this.modal(`<form id="ff" class="${m.upperForm?'upper-lbl':''}"><h3>${row.id?'Edit':'Add'} ${m.one}</h3>${m.fields.map(f=>`<label>${f.label}${f.req?' *':''}${input(f)}</label>`).join('')}<button>Save</button></form>`);
   ff.onsubmit=async ev=>{ev.preventDefault();const r={...row,id:row.id||DB.id()};
    for(const f of m.fields){const el=ff.elements[f.k];
     if(f.type==='file'){const file=el.files[0];if(!file)continue;if(file.size>500000)return this.toast('File must be under 500 KB.',1);
@@ -25,23 +25,25 @@ const PSC={mods:{},user:null,state:{},
    const all=DB.get(k),err=m.check?.(r,all.filter(x=>x.id!==r.id));if(err)return this.toast(err,1);
    const i=all.findIndex(x=>x.id===r.id);i<0?all.push(r):all[i]=r;
    if(!DB.set(k,all))return;this.log(`${row.id?'Updated':'Added'} ${m.one}`);dlg.close();this.toast('Saved.');done?done():this.render()}},
- view(k,r){const m=this.mods[k],e=this.esc;if(m.viewHtml)return this.modal(m.viewHtml(r));this.modal(`<h3>${m.one} details</h3><dl>${m.fields.filter(f=>f.type!=='password').map(f=>{const v=r[f.k];return `<dt>${f.label}</dt><dd>${f.type==='file'&&v?.data?.startsWith('data:')?(v.data.startsWith('data:image/')?`<img class="ph" src="${e(v.data)}" alt="">`:`<a download="${e(v.name)}" href="${e(v.data)}">${e(v.name)}</a>`):e(this.text(f,r))||'-'}</dd>`}).join('')}</dl>${m.extra?.(r)||''}`)},
- list(k){const m=this.mods[k],e=this.esc,s=this.state[k]||={q:'',f:{},p:1,sort:null,dir:1},cols=m.fields.filter(f=>m.cols.includes(f.k)),dk=m.fields.find(f=>f.type?.startsWith('date'))?.k;
-  main.innerHTML=`<h1>${m.title}</h1>${m.top?.()||''}<div class="bar">${this.canEdit(k)?`<button id="add">Add ${m.one}</button>`:''}<input id="q" placeholder="Search" value="${e(s.q)}">${m.fields.filter(f=>f.options||f.ref).map(f=>`<select data-f="${f.k}" aria-label="${f.label}"><option value="">All: ${f.label}</option>${(f.ref?DB.get(f.ref).map(x=>[x.id,x[this.mods[f.ref].title1]]):f.options.map(x=>[x,x])).map(([i,t])=>`<option value="${e(i)}" ${s.f[f.k]===String(i)?'selected':''}>${e(t)}</option>`).join('')}</select>`).join('')}${dk?`<input type="date" id="from" aria-label="From date" value="${s.from||''}"><input type="date" id="to" aria-label="To date" value="${s.to||''}">`:''}<button class="alt" id="csv">Export CSV</button><button class="alt" onclick="print()">Print</button></div><div id="tb"></div>`;
-  const draw=()=>{let rows=DB.get(k).filter(r=>m.fields.some(f=>f.type!=='password'&&this.text(f,r).toLowerCase().includes(s.q.toLowerCase()))&&Object.entries(s.f).every(([a,b])=>!b||String(r[a])===b)&&(!s.from||r[dk]?.slice(0,10)>=s.from)&&(!s.to||r[dk]?.slice(0,10)<=s.to));
+ view(k,r){const m=this.mods[k],e=this.esc;if(m.viewHtml){this.modal(m.viewHtml(r));m.onView?.(r);return}this.modal(`<h3>${m.one} details</h3><dl>${m.fields.filter(f=>f.type!=='password').map(f=>{const v=r[f.k];return `<dt>${f.label}</dt><dd>${f.type==='file'&&v?.data?.startsWith('data:')?(v.data.startsWith('data:image/')?`<img class="ph" src="${e(v.data)}" alt="">`:`<a download="${e(v.name)}" href="${e(v.data)}">${e(v.name)}</a>`):e(this.text(f,r))||'-'}</dd>`}).join('')}</dl>${m.extra?.(r)||''}`)},
+ list(k){const m=this.mods[k],e=this.esc,sk=m.source||k,s=this.state[k]||={q:'',f:{},p:1,sort:null,dir:1},cols=m.fields.filter(f=>m.cols.includes(f.k)),dk=m.fields.find(f=>f.type?.startsWith('date'))?.k;
+  if(m.noList){main.innerHTML=`<h1>${m.title}</h1>${m.top?.()||''}`;return m.after?.()}
+  main.innerHTML=`<h1>${m.title}</h1>${m.top?.()||''}<div class="bar">${this.canEdit(k)&&!m.noAdd?`<button id="add">Add ${m.one}</button>`:''}<input id="q" placeholder="Search" value="${e(s.q)}">${m.fields.filter(f=>f.options||f.ref).map(f=>{const opts=f.ref?DB.get(f.ref).map(x=>[x.id,x[this.mods[f.ref].title1]]):(typeof f.options==='function'?f.options():f.options).map(x=>[x,x]);return `<select data-f="${f.k}" aria-label="${f.label}"><option value="">${m.upper?'ALL: ':'All: '}${f.label}</option>${opts.map(([i,t])=>`<option value="${e(i)}" ${s.f[f.k]===String(i)?'selected':''}>${e(t)}</option>`).join('')}</select>`}).join('')}${dk?`<input type="date" id="from" aria-label="Filter by date" value="${s.from||''}">`:''}${this.user.role!=='Staff'?'<button class="alt" id="csv">Export CSV</button><button class="alt" onclick="print()">Print</button>':''}</div><div id="tb"></div>`;
+  const draw=()=>{let rows=DB.get(sk).filter(r=>m.fields.some(f=>f.type!=='password'&&this.text(f,r).toLowerCase().includes(s.q.toLowerCase()))&&Object.entries(s.f).every(([a,b])=>!b||String(r[a])===b)&&(!s.from||r[dk]?.slice(0,10)===s.from));
    const sf=cols.find(f=>f.k===s.sort);if(sf)rows.sort((a,b)=>this.text(sf,a).localeCompare(this.text(sf,b),undefined,{numeric:true})*s.dir);
    const pages=Math.ceil(rows.length/10)||1;s.p=Math.min(s.p,pages);
-   const body=m.renderGrid?m.renderGrid(rows.slice((s.p-1)*10,s.p*10),this.canModify(k)):`<div class="scroll"><table><tr>${cols.map(f=>`<th data-s="${f.k}">${f.label}${s.sort===f.k?(s.dir>0?' ▲':' ▼'):''}</th>`).join('')}<th class="act">Actions</th></tr>${rows.map((r,i)=>`<tr ${i<(s.p-1)*10||i>=s.p*10?'class="off"':''}>${cols.map(f=>{const val=r[f.k]??f.def??'';return `<td>${f.options&&f.k!=='office'&&f.k!=='district'&&f.k!=='position'?`<span class="badge ${e(val)}">${e(val)}</span>`:e(this.text(f,r))}</td>`}).join('')}<td class="act" data-id="${e(r.id)}">${m.rowActions?m.rowActions(r)+' ':''}<button class="alt" data-a="view">View</button> ${this.canModify(k)?'<button data-a="edit">Edit</button> <button class="del" data-a="del">Delete</button>':''}</td></tr>`).join('')||`<tr><td colspan="9">No records found.</td></tr>`}</table></div>`;
+   const showAct=!(typeof m.hideActions==='function'?m.hideActions():m.hideActions);
+   const body=m.renderGrid?m.renderGrid(rows.slice((s.p-1)*10,s.p*10),this.canModify(k)):`<div class="scroll"><table><tr>${cols.map(f=>`<th data-s="${f.k}">${f.label}${s.sort===f.k?(s.dir>0?' ▲':' ▼'):''}</th>`).join('')}${showAct?`<th class="act">${m.upper?'ACTIONS':'Actions'}</th>`:''}</tr>${rows.map((r,i)=>`<tr ${i<(s.p-1)*10||i>=s.p*10?'class="off"':''}>${cols.map(f=>{const val=r[f.k]??f.def??'';return `<td>${f.options&&!['office','district','position','officer'].includes(f.k)?`<span class="badge ${e(val)}">${e(val)}</span>`:e(this.text(f,r))}</td>`}).join('')}${showAct?`<td class="act" data-id="${e(r.id)}">${m.rowActions?m.rowActions(r)+' ':''}<button class="alt" data-a="view">View</button> ${this.canModify(k)?'<button data-a="edit">Edit</button> <button class="del" data-a="del">Delete</button>':''}</td>`:''}</tr>`).join('')||`<tr><td colspan="${cols.length+(showAct?1:0)}">No records found.</td></tr>`}</table></div>`;
    tb.innerHTML=`${body}<p class="pager">${rows.length} record(s), page ${s.p} of ${pages} <button class="alt" data-p="-1">Previous</button> <button class="alt" data-p="1">Next</button></p><style>@media screen{tr.off{display:none}}</style>`;this.rows=rows};
   draw();
   q.oninput=()=>{s.q=q.value;s.p=1;draw()};
   main.querySelectorAll('[data-f]').forEach(x=>x.onchange=()=>{s.f[x.dataset.f]=x.value;s.p=1;draw()});
-  if(dk)for(const x of [from,to])x.onchange=()=>{s[x.id]=x.value;s.p=1;draw()};
-  if(window.add&&this.canEdit(k))document.getElementById('add').onclick=()=>this.form(k);
-  csv.onclick=()=>{const cell=v=>'"'+(/^[=+\-@]/.test(v)?"'":'')+v.replace(/"/g,'""')+'"',fs=m.fields.filter(f=>f.type!=='password');
+  if(dk)from.onchange=()=>{s.from=from.value;s.p=1;draw()};
+  const addBtn=document.getElementById('add');if(addBtn&&this.canEdit(k))addBtn.onclick=()=>this.form(k);
+  const csvBtn=document.getElementById('csv');if(csvBtn)csvBtn.onclick=()=>{const cell=v=>'"'+(/^[=+\-@]/.test(v)?"'":'')+v.replace(/"/g,'""')+'"',fs=m.fields.filter(f=>f.type!=='password');
    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+[fs.map(f=>cell(f.label)),...this.rows.map(r=>fs.map(f=>cell(this.text(f,r))))].join('\r\n')],{type:'text/csv'}));a.download=k+'.csv';a.click()};
   tb.onclick=ev=>{const t=ev.target,d=t.dataset;if(d.s){s.dir=s.sort===d.s?-s.dir:1;s.sort=d.s;return draw()}if(d.p){s.p=Math.max(1,s.p+ +d.p);return draw()}
-   if(!d.a)return;const all=DB.get(k),r=all.find(x=>x.id===t.closest('[data-id]')?.dataset.id);
+   if(!d.a)return;const all=DB.get(sk),r=all.find(x=>x.id===t.closest('[data-id]')?.dataset.id);
    if(d.a==='view')this.view(k,r);else if(m.onAction?.(d.a,r,draw))return;else if(!this.canModify(k))return;else if(d.a==='edit')this.form(k,r);
    else if(k==='users'&&r.id===this.user.id)this.toast('You cannot delete your own account.',1);
    else if(confirm('Delete this record?')){DB.set(k,all.filter(x=>x!==r));this.log('Deleted '+m.one);this.toast('Deleted.');draw()}};
@@ -67,7 +69,9 @@ const PSC={mods:{},user:null,state:{},
    usr:ic('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>')
   };
   const l=(k,i,t)=>`<a href="#${k}">${i}<span>${t}</span></a>`;
-  nav.innerHTML=l('dashboard',I.dash,'Dashboard')+l('resolutions',I.res,'Resolutions Passed')+`<details open><summary>${I.off}<span>PSC Members Office</span></summary><div class="nav-sub">${l('representatives',I.rep,'Representatives')}${l('contacts',I.con,'Contact Details')}</div></details>`+l('attendance',I.att,'Attendance Tracker')+(this.isAdmin()?l('scan-qr',I.qr,'Scan QR'):'')+(this.user.role==='Staff'?l('voting',I.vote,'Voting'):l('sessions',I.ses,'Parliamentary System'))+l('motions',I.mot,'Second the Motion')+l('evaluations',I.ev,'Meeting Evaluation')+(this.user.role==='Administrator'?l('users',I.usr,'Users'):'');
+  const parlMenu=this.isAdmin()?`<details open><summary>${I.ses}<span>Parliamentary System</span></summary><div class="nav-sub">${l('sessions',I.ses,'Sessions')}${l('scan-qr',I.qr,'Scan QR')}</div></details>`:(this.user.role!=='Staff'?l('sessions',I.ses,'Parliamentary System'):'');
+  const voteMenu=`<details open><summary>${I.vote}<span>Voting</span></summary><div class="nav-sub">${l('voting',I.vote,this.isAdmin()?'Voting Results':'Cast Vote')}${l('motions',I.mot,'Second the Motion')}</div></details>`;
+  nav.innerHTML=l('dashboard',I.dash,'Dashboard')+l('resolutions',I.res,'Resolutions Passed')+`<details open><summary>${I.off}<span>PSC Members Office</span></summary><div class="nav-sub">${l('representatives',I.rep,'Representatives')}${l('contacts',I.con,'Contact Details')}</div></details>`+l('attendance',I.att,'Attendance Tracker')+parlMenu+voteMenu+l('evaluations',I.ev,'Meeting Evaluation')+(this.user.role==='Administrator'?l('users',I.usr,'Users'):'');
   const findMyRep=()=>{
    const reps=DB.get('representatives'),u=this.user;
    return reps.find(r=>(u.repId&&r.id===u.repId)||(r.userId&&r.userId===u.id)||(r.name||'').trim().toLowerCase()===(u.name||'').trim().toLowerCase())||null;
@@ -81,7 +85,7 @@ const PSC={mods:{},user:null,state:{},
    if(su){const init=(this.user.name||this.user.role||'U').trim()[0].toUpperCase();const sub=this.user.role==='Administrator'?'System manager':(rep?.position||this.user.role);su.innerHTML=`<span class="side-av">${pic?`<img src="${this.esc(pic)}" alt="">`:this.esc(init)}</span><span class="side-uinfo"><b>${this.esc(this.user.name)}</b><small>${this.esc(sub)}</small></span>`}
   };
   drawUser();
-  const up=DB.get('sessions').filter(x=>new Date(x.date)>new Date()).length,pend=DB.get('resolutions').filter(x=>x.status==='Pending Implementation').length;
+  const up=DB.get('sessions').filter(x=>new Date(x.date+(x.startTime&&!String(x.date||'').includes('T')?'T'+x.startTime:''))>new Date()).length,pend=DB.get('resolutions').filter(x=>x.status==='Pending Implementation').length;
   bell.textContent='🔔 '+(up+pend);bell.onclick=()=>this.modal(`<h3>Notifications</h3><p>${up} upcoming meeting(s)<br>${pend} resolution(s) pending implementation</p>`);
   burger.onclick=()=>document.body.classList.toggle('closed');nav.onclick=e=>{if(e.target.closest('a')&&innerWidth<=800)document.body.classList.remove('closed')};
   out.onclick=()=>{delete sessionStorage.psc;location='login.html'};

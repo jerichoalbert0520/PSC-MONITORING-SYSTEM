@@ -20,23 +20,46 @@ PSC.register('representatives',{title:'Representatives',one:'representative',tit
      <p class="rep-card-desc">${roleLine?e(r.position)+(r.office?` &mdash; <strong>${e(r.office)}</strong>`:''):'PSC Representative'}${r.district?`<br><small>${e(r.district)}</small>`:''}</p>
      <div class="rep-card-meta">
       ${r.code?`<span>ID: ${e(r.code)}</span>`:''}
-      ${r.phone?`<span>${e(r.phone)}</span>`:''}
       ${r.email?`<span>${e(r.email)}</span>`:''}
      </div>
      <div class="rep-card-act" data-id="${e(r.id)}">
       <button type="button" class="rep-profile-btn" data-a="view">See Profile</button>
-      ${canMod?'<button type="button" class="alt" data-a="edit">Edit</button><button type="button" class="del" data-a="del">Delete</button>':''}
+      ${canMod?'<button type="button" class="del" data-a="del">Delete</button>':''}
      </div>
     </div>
    </article>`;
   }).join('')}</div>`;
  },
  viewHtml:r=>{
-  const e=PSC.esc,m=PSC.mods.representatives;
-  const items=m.fields.filter(f=>f.k!=='photo').map(f=>{
-   const val=f.k==='status'?`<span class="badge ${e(r[f.k])}">${e(r[f.k])}</span>`:(e(PSC.text(f,r))||'-');
+  const e=PSC.esc,m=PSC.mods.representatives,u=PSC.user;
+  const isOwn=Boolean(u&&((u.repId&&r.id===u.repId)||(r.userId&&r.userId===u.id)||((r.name||'').trim().toLowerCase()===(u.name||'').trim().toLowerCase())));
+  const canToggle=PSC.isAdmin()||(u?.role==='Staff'&&isOwn);
+  const active=r.status==='Active';
+  const items=m.fields.filter(f=>f.k!=='photo'&&f.k!=='phone').map(f=>{
+   const val=f.k==='status'
+    ?(canToggle
+      ?`<button type="button" id="rep-st-toggle" class="st-toggle${active?' on':''}" role="switch" aria-checked="${active}"><span class="st-track"><span class="st-knob"></span></span><span class="st-lbl">${active?'Active':'Inactive'}</span></button>`
+      :`<span class="badge ${e(r.status)}">${e(r.status)}</span>`)
+    :(e(PSC.text(f,r))||'-');
    return `<div class="rep-det-item"><div class="rep-det-lbl">${e(f.label)}</div><div class="rep-det-val">${val}</div></div>`;
   }).join('');
   return `<h3>Representative Details</h3><div class="rep-det-grid">${items}</div>${m.extra(r)}`;
+ },
+ onView:r=>{
+  const btn=document.getElementById('rep-st-toggle'),u=PSC.user;
+  const isOwn=Boolean(u&&((u.repId&&r.id===u.repId)||(r.userId&&r.userId===u.id)||((r.name||'').trim().toLowerCase()===(u.name||'').trim().toLowerCase())));
+  if(!btn||(!PSC.isAdmin()&&!(u?.role==='Staff'&&isOwn)))return;
+  btn.onclick=()=>{
+   const all=DB.get('representatives');
+   const idx=all.findIndex(x=>x.id===r.id);
+   if(idx<0)return;
+   const next=all[idx].status==='Active'?'Inactive':'Active';
+   all[idx]={...all[idx],status:next};
+   if(!DB.set('representatives',all))return;
+   PSC.log(`Changed status of ${all[idx].name} to ${next}`);
+   PSC.toast(`Status updated to ${next}.`);
+   PSC.render();
+   PSC.view('representatives',all[idx]);
+  };
  },
  extra:r=>{const a=DB.get('attendance').filter(x=>x.member===r.id);return `<h3>Attendance record (${rate(a)})</h3>${a.map(x=>`<div>${PSC.esc(PSC.name('sessions',x.session))}: ${PSC.esc(x.status)}</div>`).join('')||'No attendance yet.'}`}});

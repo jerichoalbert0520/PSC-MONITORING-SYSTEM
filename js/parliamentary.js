@@ -17,9 +17,158 @@ const ParlFlow=(()=>{
   const activeReps=()=>DB.get('representatives').filter(r=>r.status==='Active');
   const repName=id=>PSC.name('representatives',id)||'(Unknown)';
   const normChoice=c=>String(c||'').toUpperCase()==='YES'?'YES':String(c||'').toUpperCase()==='NO'?'NO':'';
-  const sessionState=s=>s?.sessionStatus||'Scheduled';
-  const isStarted=s=>sessionState(s)==='Started';
+  const sessionState=s=>{const st=s?.sessionStatus||'Scheduled';return st==='Started'?'Ongoing':st};
+  const isStarted=s=>sessionState(s)==='Ongoing';
   const canParticipate=()=>PSC.user?.role!=='Viewer';
+  const sessionDateText=s=>{
+    const d=(s?.date||'').slice(0,10);
+    const t=s?.startTime||((s?.date||'').includes('T')?s.date.slice(11,16):'');
+    return [d,t].filter(Boolean).join(' ');
+  };
+
+  function checkSessionDetails(s){
+    const req=[
+      ['number','Session Number',s?.number],
+      ['title','Session Title',s?.title],
+      ['type','Session Type',s?.type],
+      ['date','Date',(s?.date||'').slice(0,10)],
+      ['startTime','Starting Time',s?.startTime||((s?.date||'').includes('T')?s.date.slice(11,16):'')],
+      ['venue','Venue',s?.venue],
+      ['officer','Presiding Officer',s?.officer],
+      ['secretary','Secretary',s?.secretary]
+    ];
+    const missing=req.filter(([,,v])=>!String(v||'').trim()).map(([,lbl])=>lbl);
+    return {complete:!missing.length,missing,items:req};
+  }
+
+  function checkQuorum(sessionId){
+    const reps=activeReps();
+    const att=DB.get('attendance').filter(a=>a.session===sessionId);
+    const byRep=new Map(att.map(a=>[a.member,a.status]));
+    const present=reps.filter(r=>{const st=byRep.get(r.id);return st==='Present'||st==='Late'}).length;
+    const total=reps.length;
+    const required=total>0?Math.floor(total/2)+1:1;
+    const met=total>0&&present>=required;
+    return {reps,byRep,present,total,required,met};
+  }
+
+  function openStartSessionModal(session){
+    if(!PSC.isAdmin())return PSC.toast('Only Administrators can start a session.',1);
+    const e=PSC.esc;
+    let overrideChecked=false,overrideRule='';
+
+    const draw=()=>{
+      const fresh=DB.get('sessions').find(x=>x.id===session.id)||session;
+      const det=checkSessionDetails(fresh);
+      const q=checkQuorum(fresh.id);
+      const canProceed=det.complete&&(q.met||(overrideChecked&&overrideRule.trim().length>0));
+
+      const attRows=q.reps.map(r=>{
+        const cur=q.byRep.get(r.id)||'';
+        return `<div class="ss-att-row">
+          <div><strong>${e(r.name)}</strong>${r.office?`<div class="pf-muted">${e(r.office)}</div>`:''}</div>
+          <div class="ss-att-btns" data-mid="${e(r.id)}">
+            ${['Present','Late','Absent','Excused'].map(opt=>`<button type="button" class="ss-st-btn ${opt.toLowerCase()}${cur===opt?' on':''}" data-st="${opt}">${opt}</button>`).join('')}
+          </div>
+        </div>`;
+      }).join('');
+
+      PSC.modal(`<div class="ss-modal">
+        <h3>Start Session &mdash; Pre-Session Verification</h3>
+        <p class="pf-muted">Session #${e(fresh.number||'-')} &middot; ${e(fresh.title||'Untitled Session')}</p>
+
+        <div class="ss-sec">
+          <div class="ss-sec-hdr">
+            <h4>1. Session Details Verification</h4>
+            <span class="badge ${det.complete?'Approved':'Rejected'}">${det.complete?'Complete':'Incomplete'}</span>
+          </div>
+          ${det.complete
+            ?`<div class="ss-ok-note">All required details verified: <strong>${e(fresh.type)}</strong> &middot; ${e(sessionDateText(fresh))} &middot; ${e(fresh.venue)} &middot; Presiding Officer: <strong>${e(fresh.officer)}</strong> &middot; Secretary: <strong>${e(fresh.secretary)}</strong>.</div>`
+            :`<div class="pf-alert pf-alert-bad">Missing required session detail(s): <strong>${e(det.missing.join(', '))}</strong>. <button type="button" class="alt att-xs" id="ss-edit-btn">Edit Session Details</button></div>`}
+        </div>
+
+        <div class="ss-sec">
+          <div class="ss-sec-hdr">
+            <h4>2. Member Attendance &amp; Quorum Verification</h4>
+            <span class="badge ${q.met?'Approved':'Rejected'}">${q.met?'Quorum Met':'Quorum Not Met'}</span>
+          </div>
+          <div class="ss-q-cards">
+            <div class="ss-qc"><span>Active Members</span><b>${q.total}</b></div>
+            <div class="ss-qc ${q.met?'ok':'bad'}"><span>Members Present</span><b>${q.present}</b></div>
+            <div class="ss-qc"><span>Required Quorum</span><b>${q.total?q.required:'N/A'}</b></div>
+          </div>
+          ${q.reps.length?`<div class="ss-att-list" id="ss-att-list">${attRows}</div>`:'<div class="pf-alert pf-alert-warn">No active representatives found. Add representatives first under <strong>Representatives</strong>.</div>'}
+        </div>
+
+        ${!q.met?`<div class="pf-alert pf-alert-bad ss-q-warn">
+          <strong>Quorum Warning:</strong> Official business cannot proceed because required quorum (${q.total?`${q.required} of ${q.total} active members`:'at least 1 active member'}) has not been met (${q.present} present).
+          <div class="ss-override">
+            <label class="att-inline-chk"><input type="checkbox" id="ss-ovr-chk" ${overrideChecked?'checked':''}> Proceed under organization's adopted rules without full quorum</label>
+            <input id="ss-ovr-rule" placeholder="Specify adopted rule / authority (e.g. Rule III, Sec. 4)..." value="${e(overrideRule)}" ${overrideChecked?'':'hidden'}>
+          </div>
+        </div>`:`<div class="ss-ready-box">Quorum verified (<strong>${q.present}/${q.total}</strong> present). Ready for Presiding Officer <strong>${e(fresh.officer||'-')}</strong> to officially start the session.</div>`}
+
+        <div class="prof-act">
+          <button type="button" class="pf-start-btn" id="ss-confirm" ${canProceed?'':'disabled'}>Officially Start Session</button>
+          <button type="button" class="alt" onclick="dlg.close()">Cancel</button>
+        </div>
+      </div>`,true);
+
+      document.getElementById('ss-edit-btn')?.addEventListener('click',()=>{
+        dlg.close();
+        PSC.form('sessions',fresh,()=>{PSC.render();openStartSessionModal(DB.get('sessions').find(x=>x.id===fresh.id)||fresh)});
+      });
+
+      document.getElementById('ss-att-list')?.addEventListener('click',ev=>{
+        const btn=ev.target.closest('[data-st]');
+        if(!btn)return;
+        const mid=btn.parentNode.dataset.mid,status=btn.dataset.st;
+        const date=(fresh.date||new Date().toISOString()).slice(0,10);
+        let all=DB.get('attendance').filter(x=>!(x.session===fresh.id&&x.member===mid));
+        all.push({id:DB.id(),date,session:fresh.id,member:mid,status});
+        DB.set('attendance',all);
+        draw();
+      });
+
+      const chk=document.getElementById('ss-ovr-chk');
+      const ruleInp=document.getElementById('ss-ovr-rule');
+      if(chk)chk.onchange=()=>{overrideChecked=chk.checked;draw()};
+      if(ruleInp)ruleInp.oninput=()=>{
+        overrideRule=ruleInp.value;
+        const btn=document.getElementById('ss-confirm');
+        if(btn)btn.disabled=!(det.complete&&(q.met||(overrideChecked&&overrideRule.trim().length>0)));
+      };
+
+      document.getElementById('ss-confirm')?.addEventListener('click',()=>{
+        if(!det.complete)return PSC.toast('Complete all required session details first.',1);
+        if(!q.met&&!(overrideChecked&&overrideRule.trim()))return PSC.toast('Quorum is not met. Cite adopted organizational rules to override.',1);
+        const now=new Date();
+        const actualStart=now.toLocaleString();
+        const all=DB.get('sessions');
+        const idx=all.findIndex(x=>x.id===fresh.id);
+        if(idx<0)return;
+        all[idx]={
+          ...all[idx],
+          sessionStatus:'Ongoing',
+          actualStart,
+          actualStartIso:now.toISOString(),
+          quorumPresent:q.present,
+          quorumTotal:q.total,
+          quorumRequired:q.required,
+          quorumMet:q.met,
+          quorumRule:q.met?'':overrideRule.trim()
+        };
+        if(!DB.set('sessions',all))return;
+        st().sessionId=fresh.id;
+        PSC.log(`Officially started session ${fresh.title} (Presiding Officer: ${fresh.officer}; ${q.present}/${q.total} present${q.met?' — Quorum met':` — Rule override: ${overrideRule.trim()}`})`);
+        dlg.close();
+        PSC.toast(`Session "${fresh.title}" is now Ongoing.`);
+        PSC.render();
+      });
+    };
+
+    draw();
+  }
 
   function currentVoter(){
     const u=PSC.user;
@@ -41,14 +190,33 @@ const ParlFlow=(()=>{
     return r?.name||saved||'(Unknown)';
   }
 
+  function voterInfo(v){
+    const id=v?.member||'';
+    const reps=DB.get('representatives'),users=DB.get('users');
+    let rep=null,usr=null;
+    if(id.startsWith('user_')){
+      usr=users.find(x=>x.id===id.slice(5));
+      rep=reps.find(r=>(usr?.repId&&r.id===usr.repId)||(usr?.name&&(r.name||'').trim().toLowerCase()===usr.name.trim().toLowerCase()));
+    }else{
+      rep=reps.find(x=>x.id===id);
+      usr=users.find(x=>x.repId===id||(rep?.name&&(x.name||'').trim().toLowerCase()===rep.name.trim().toLowerCase()));
+    }
+    return {
+      name:rep?.name||usr?.name||v?.voterName||'(Unknown)',
+      position:rep?.position||usr?.position||usr?.role||'-',
+      office:rep?.office||usr?.office||'-'
+    };
+  }
+
   function setSessionState(sessionId,nextState){
     if(!PSC.isAdmin())return PSC.toast('Only Administrators can start or end a session.',1);
     const all=DB.get('sessions');
     const idx=all.findIndex(s=>s.id===sessionId);
     if(idx<0)return;
-    all[idx]={...all[idx],sessionStatus:nextState};
+    if(nextState==='Ongoing'||nextState==='Started')return openStartSessionModal(all[idx]);
+    all[idx]={...all[idx],sessionStatus:nextState,actualEnd:nextState==='Ended'?new Date().toLocaleString():all[idx].actualEnd};
     if(!DB.set('sessions',all))return;
-    PSC.log(`${nextState==='Started'?'Started':'Ended'} session ${all[idx].title}`);
+    PSC.log(`Ended session ${all[idx].title}`);
     PSC.toast(`Session "${all[idx].title}" is now ${nextState}.`);
     PSC.render();
   }
@@ -188,7 +356,7 @@ const ParlFlow=(()=>{
 
       PSC.modal(`<div class="vote-modal">
         <h3>VOTE &mdash; ${e(session.title)}</h3>
-        <p class="vote-sub">Session #${e(session.number)} &middot; ${e((session.date||'').replace('T',' '))} &middot; ${e(session.venue)}</p>
+        <p class="vote-sub">Session #${e(session.number)}${session.type?` (${e(session.type)})`:''} &middot; ${e(sessionDateText(session))} &middot; ${e(session.venue)}${session.officer?` &middot; Presiding Officer: ${e(session.officer)}`:''}${session.secretary?` &middot; Secretary: ${e(session.secretary)}`:''}</p>
         <label class="vote-topic">Voting Item
           <select id="vote-topic-sel">
             ${items.map(x=>`<option value="item_${e(x.id)}" ${topic==='item_'+x.id?'selected':''}>Proposal/Motion: ${e(x.title)}${x.motionNo?` (${e(x.motionNo)})`:''}</option>`).join('')}
@@ -201,7 +369,7 @@ const ParlFlow=(()=>{
           <div class="vt vt-no"><span>NO</span><b>${sum.no}</b></div>
           <div class="vt vt-pend"><span>Total Voted</span><b>${sum.cast}</b></div>
         </div>
-        ${me?`<div class="my-ballot">
+        ${me&&!PSC.isAdmin()?`<div class="my-ballot">
           <div class="vote-rep">
             <div class="my-ballot-lbl">Your Ballot</div>
             <strong>${e(me.name)}</strong>${me.code?` <span class="vote-code">${e(me.code)}</span>`:''}
@@ -541,7 +709,7 @@ const ParlFlow=(()=>{
     if(!s.sessionId||!sessions.some(x=>x.id===s.sessionId))s.sessionId=sessions[0].id;
     const session=sessions.find(x=>x.id===s.sessionId);
     const state=sessionState(session);
-    const started=state==='Started';
+    const started=state==='Ongoing';
     const canEdit=started&&canParticipate();
     const items=allItems().filter(x=>x.sessionId===session.id);
     if(s.itemId&&s.itemId!=='__new__'&&!items.some(x=>x.id===s.itemId))s.itemId='';
@@ -551,7 +719,8 @@ const ParlFlow=(()=>{
     const activeStep=s.viewStep&&s.viewStep<=maxStep?s.viewStep:maxStep;
     s.viewStep=activeStep;
     const reps=activeReps();
-    const stateBadgeClass=state==='Started'?'Approved':state==='Ended'?'Rejected':'';
+    const stateBadgeClass=state==='Ongoing'?'Approved':state==='Ended'?'Rejected':'';
+    const liveQ=started?checkQuorum(session.id):null;
 
     return `<section class="pf-board" aria-label="Parliamentary Procedure Workflow">
       <div class="pf-head">
@@ -575,9 +744,24 @@ const ParlFlow=(()=>{
         </div>
       </div>
 
-      ${!started?`<div class="pf-alert ${state==='Ended'?'pf-alert-bad':'pf-alert-warn'}">${state==='Ended'
-        ?`This session has <strong>Ended</strong>.${isAdmin?' Click <strong>Start Session</strong> in the Actions column below to reopen it.':' Proceedings are read-only until an Administrator reopens it.'}`
-        :`This session is currently <strong>Scheduled</strong> and has not been started yet.${isAdmin?' Click <strong>Start Session</strong> in the Actions column below to open proposals, discussion, and voting.':' Only an <strong>Administrator</strong> can start a session.'}`}</div>`:''}
+      ${started?`<div class="sip-banner" aria-label="Session in Progress">
+        <div class="sip-top">
+          <span class="sip-live"><i class="sip-dot"></i>SESSION IN PROGRESS</span>
+          ${session.type?`<span class="badge ${e(session.type)}">${e(session.type)}</span>`:''}
+          ${session.quorumRule?`<span class="badge Special">Adopted Rule Override: ${e(session.quorumRule)}</span>`:`<span class="badge Approved">Quorum Verified (${liveQ.present}/${liveQ.total})</span>`}
+          ${isAdmin?'<button type="button" class="del att-xs sip-end" id="sip-end-btn">End Session</button>':''}
+        </div>
+        <div class="sip-grid">
+          <div><small>SESSION</small><strong>#${e(session.number)} &mdash; ${e(session.title)}</strong></div>
+          <div><small>ACTUAL START</small><strong>${e(session.actualStart||sessionDateText(session))}</strong></div>
+          <div><small>VENUE</small><strong>${e(session.venue||'-')}</strong></div>
+          <div><small>PRESIDING OFFICER</small><strong>${e(session.officer||'-')}</strong></div>
+          <div><small>SECRETARY</small><strong>${e(session.secretary||'-')}</strong></div>
+          <div><small>ATTENDANCE</small><strong>${liveQ.present} / ${liveQ.total} Present (Quorum: ${liveQ.total?liveQ.required:'N/A'})</strong></div>
+        </div>
+      </div>`:`<div class="pf-alert ${state==='Ended'?'pf-alert-bad':'pf-alert-warn'}">${state==='Ended'
+        ?`This session has <strong>Ended</strong>${session.actualEnd?` (${e(session.actualEnd)})`:''}.${isAdmin?' Click <strong>Start Session</strong> in the Actions column below to reopen it.':' Proceedings are read-only until an Administrator reopens it.'}`
+        :`This session is currently <strong>Scheduled</strong> and has not been started yet.${isAdmin?' Click <strong>Start Session</strong> in the Actions column below to verify session details and quorum.':' Only an <strong>Administrator</strong> can start a session.'}`}</div>`}
 
       <ol class="pf-stepper" id="pf-stepper">
         ${PARL_STEPS.map(stInfo=>{
@@ -604,6 +788,7 @@ const ParlFlow=(()=>{
     const item=s.itemId==='__new__'?null:items.find(x=>x.id===s.itemId)||null;
     const started=isStarted(session);
 
+    document.getElementById('sip-end-btn')?.addEventListener('click',()=>{if(confirm('End this ongoing session?'))setSessionState(session.id,'Ended')});
     document.getElementById('pf-session-sel')?.addEventListener('change',ev=>{
       s.sessionId=ev.target.value;s.itemId='';s.viewStep=0;PSC.render();
     });
@@ -847,18 +1032,33 @@ const ParlFlow=(()=>{
     const activeTopic=topics.find(t=>t.id===vs.topic);
 
     const votes=getVotes(session.id,activeTopic.id);
+    const allSesVotes=DB.get('votes').filter(v=>v.session===session.id&&normChoice(v.choice));
+    const topicLabelById=id=>topics.find(t=>t.id===id)?.label||(id==='session'?'General Session Vote':'Motion');
     const myVote=me?votes.find(v=>v.member===me.id):null;
     const myChoice=normChoice(myVote?.choice);
     const sum=summarizeVotes(session.id,activeTopic.id);
     const yesPct=sum.cast?Math.round(sum.yes/sum.cast*100):0;
     const noPct=sum.cast?100-yesPct:0;
+    const scope=vs.scope==='all'?'all':'topic';
+    const choiceFilter=vs.choice||'ALL';
+    const searchQ=(vs.filter||'').trim().toLowerCase();
+    const baseList=scope==='all'?allSesVotes:votes;
+    const yesListCnt=baseList.filter(v=>normChoice(v.choice)==='YES').length;
+    const noListCnt=baseList.filter(v=>normChoice(v.choice)==='NO').length;
+    const filteredList=baseList.filter(v=>{
+      const ch=normChoice(v.choice);
+      if(choiceFilter!=='ALL'&&ch!==choiceFilter)return false;
+      if(!searchQ)return true;
+      const info=voterInfo(v);
+      return [info.name,info.position,info.office,topicLabelById(v.topic||'session')].some(x=>String(x||'').toLowerCase().includes(searchQ));
+    });
 
     main.innerHTML=`<h1>Voting</h1>
       <section class="pf-board" aria-label="Cast Your Vote">
         <div class="pf-head">
           <div>
-            <h2>${e(session.title)} <span class="badge Started">Started</span></h2>
-            <p class="pf-muted">Session #${e(session.number)} &middot; ${e((session.date||'').replace('T',' '))} &middot; ${e(session.venue)}${session.officer?` &middot; Chair: ${e(session.officer)}`:''}</p>
+            <h2>${e(session.title)} <span class="badge Ongoing">Ongoing</span>${session.type?` <span class="badge ${e(session.type)}">${e(session.type)}</span>`:''}</h2>
+            <p class="pf-muted">Session #${e(session.number)} &middot; ${e(sessionDateText(session))} &middot; ${e(session.venue)}${session.officer?` &middot; Presiding Officer: ${e(session.officer)}`:''}${session.secretary?` &middot; Secretary: ${e(session.secretary)}`:''}</p>
           </div>
           <div class="pf-selectors">
             ${openSes.length>1?`<label>Active Session
@@ -883,7 +1083,7 @@ const ParlFlow=(()=>{
 
         ${sum.cast?`<div class="pf-bar-wrap" aria-label="Vote proportion"><div class="pf-bar-yes" style="width:${yesPct}%">${yesPct>12?`YES ${yesPct}%`:''}</div><div class="pf-bar-no" style="width:${noPct}%">${noPct>12?`NO ${noPct}%`:''}</div></div>`:''}
 
-        ${me?`<div class="my-ballot">
+        ${me&&!PSC.isAdmin()?`<div class="my-ballot">
           <div class="vote-rep">
             <div class="my-ballot-lbl">Cast Your Vote</div>
             <strong>${e(me.name)}</strong>${me.code?` <span class="vote-code">${e(me.code)}</span>`:''}
@@ -894,23 +1094,64 @@ const ParlFlow=(()=>{
           </div>
         </div>`:''}
 
-        <div class="vote-list-hdr">Votes Cast (${votes.length})</div>
-        <div class="vote-list sv-list">
-          ${votes.map(v=>{
-            const ch=normChoice(v.choice);
-            return `<div class="vote-row">
-              <div class="vote-rep">
-                <strong>${e(voterName(v))}</strong>${v.member===me?.id?' <span class="vote-code">You</span>':''}
-                <div class="vote-meta">${v.at?`Voted ${e(v.at)}`:''}</div>
-              </div>
-              <span class="badge ${ch==='YES'?'Approved':'Rejected'}">${e(ch)}</span>
-            </div>`;
-          }).join('')||'<p class="vote-empty">No votes cast yet.</p>'}
+        <div class="sv-cast-hdr">
+          <div class="vote-list-hdr">Voters Who Cast a Vote (${baseList.length})</div>
+          <div class="sv-filters">
+            <div class="sv-pills" id="sv-scope">
+              <button type="button" class="sv-pill${scope==='topic'?' on':''}" data-scope="topic">This Motion (${votes.length})</button>
+              <button type="button" class="sv-pill${scope==='all'?' on':''}" data-scope="all">All Session Votes (${allSesVotes.length})</button>
+            </div>
+            <div class="sv-pills" id="sv-choice-f">
+              <button type="button" class="sv-pill${choiceFilter==='ALL'?' on':''}" data-cf="ALL">All (${baseList.length})</button>
+              <button type="button" class="sv-pill${choiceFilter==='YES'?' on':''}" data-cf="YES">YES (${yesListCnt})</button>
+              <button type="button" class="sv-pill${choiceFilter==='NO'?' on':''}" data-cf="NO">NO (${noListCnt})</button>
+            </div>
+            <input id="sv-search" class="sv-search" placeholder="Search voter, position, office..." value="${e(vs.filter||'')}">
+          </div>
+        </div>
+        <div class="scroll sv-table-wrap">
+          <table class="sv-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>VOTER NAME</th>
+                <th>POSITION</th>
+                <th>OFFICE</th>
+                ${scope==='all'?'<th>VOTING ITEM</th>':''}
+                <th>VOTE</th>
+                <th>DATE &amp; TIME VOTED</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredList.map((v,i)=>{
+                const ch=normChoice(v.choice),info=voterInfo(v);
+                return `<tr>
+                  <td>${i+1}</td>
+                  <td><strong>${e(info.name)}</strong>${v.member===me?.id?' <span class="vote-code">You</span>':''}</td>
+                  <td>${e(info.position)}</td>
+                  <td>${e(info.office)}</td>
+                  ${scope==='all'?`<td>${e(topicLabelById(v.topic||'session'))}</td>`:''}
+                  <td><span class="badge ${ch==='YES'?'Approved':'Rejected'}">${e(ch)}</span></td>
+                  <td>${e(v.at||'-')}</td>
+                </tr>`;
+              }).join('')||`<tr><td colspan="${scope==='all'?7:6}" class="vote-empty">${baseList.length?'No matching voters found.':'No one has cast a vote yet.'}</td></tr>`}
+            </tbody>
+          </table>
         </div>
       </section>`;
 
     document.getElementById('sv-ses')?.addEventListener('change',ev=>{vs.sessionId=ev.target.value;vs.topic='';renderVotingPage()});
     document.getElementById('sv-topic')?.addEventListener('change',ev=>{vs.topic=ev.target.value;renderVotingPage()});
+    document.getElementById('sv-scope')?.addEventListener('click',ev=>{const b=ev.target.closest('[data-scope]');if(!b)return;vs.scope=b.dataset.scope;renderVotingPage()});
+    document.getElementById('sv-choice-f')?.addEventListener('click',ev=>{const b=ev.target.closest('[data-cf]');if(!b)return;vs.choice=b.dataset.cf;renderVotingPage()});
+    const srch=document.getElementById('sv-search');
+    if(srch)srch.oninput=()=>{
+      vs.filter=srch.value;
+      const pos=srch.selectionStart;
+      renderVotingPage();
+      const ni=document.getElementById('sv-search');
+      if(ni){ni.focus();ni.setSelectionRange(pos,pos)}
+    };
     document.getElementById('sv-my-vote')?.addEventListener('click',ev=>{
       const btn=ev.target.closest('[data-choice]');
       if(!btn||!me)return;
@@ -923,24 +1164,53 @@ const ParlFlow=(()=>{
     });
   }
 
-  return { renderBoard, bind, openVoteModal, renderDetails, renderVotingPage, sessionState, setSessionState };
+  if(typeof window!=='undefined'&&window.addEventListener){
+    window.addEventListener('storage',ev=>{
+      if(ev.key==='psc_votes'||ev.key==='psc_sessions'||ev.key==='psc_proceedings'){
+        const k=(location.hash.slice(1).split('?')[0])||'dashboard';
+        if(k==='voting')renderVotingPage();
+      }
+    });
+  }
+
+  return { renderBoard, bind, openVoteModal, renderDetails, renderVotingPage, sessionState, setSessionState, openStartSessionModal, checkSessionDetails, checkQuorum };
 })();
 
 PSC.voting=()=>ParlFlow.renderVotingPage();
 
-PSC.register('sessions',{title:'Parliamentary System',one:'session',title1:'title',cols:['number','title','date','venue','officer','sessionStatus'],
- fields:[F('number','Session Number',R),F('title','Meeting Title',R),F('date','Date and Time',{type:'datetime-local',req:1}),F('venue','Venue',R),F('officer','Presiding Officer'),F('sessionStatus','Session Status',{options:['Scheduled','Started','Ended'],def:'Scheduled'}),long('agenda','Agenda Items'),long('motions','Motions Presented'),long('proposals','Proposals'),long('discussion','Discussions and Deliberations'),long('actions','Proposed Actions'),long('votes','Voting Results'),long('decisions','Decisions and Approved Matters'),long('minutes','Meeting Minutes'),long('remarks','Remarks')],
+PSC.register('sessions',{title:'Parliamentary System',one:'Session',title1:'title',upperForm:true,cols:['number','title','type','date','startTime','venue','officer','secretary','sessionStatus'],
+ fields:[
+  F('number','Session Number',R),
+  F('title','Session Title',R),
+  F('type','Session Type',{req:1,options:['Regular','Special','Emergency'],def:'Regular'}),
+  F('date','Date',{type:'date',req:1}),
+  F('startTime','Starting Time',{type:'time',req:1}),
+  F('venue','Venue',R),
+  F('officer','Presiding Officer',{req:1,options:()=>DB.get('representatives').map(r=>r.name).filter(Boolean)}),
+  F('secretary','Secretary',R),
+  F('sessionStatus','Session Status',{req:1,options:['Scheduled','Ongoing','Ended'],def:'Scheduled'}),
+  long('agenda','Agenda Items'),
+  long('motions','Motions Presented'),
+  long('proposals','Proposals'),
+  long('discussion','Discussions and Deliberations'),
+  long('actions','Proposed Actions'),
+  long('votes','Voting Results'),
+  long('decisions','Decisions and Approved Matters'),
+  long('minutes','Meeting Minutes'),
+  long('remarks','Remarks')
+ ],
+ check:(r,o)=>o.some(x=>x.number===r.number)&&'Session number already exists.',
  top:()=>ParlFlow.renderBoard(),
  after:()=>ParlFlow.bind(),
  rowActions:r=>{
   const st=ParlFlow.sessionState(r);
-  if(PSC.isAdmin())return st==='Started'?'<button class="del" data-a="end">End Session</button>':'<button class="pf-start-btn" data-a="start">Start Session</button>';
+  if(PSC.isAdmin())return st==='Ongoing'?'<button class="del" data-a="end">End Session</button>':'<button class="pf-start-btn" data-a="start">Start Session</button>';
   return '<button class="vote-btn" data-a="vote">VOTE</button>';
  },
  onAction:(action,r)=>{
-  if(action==='start'){ParlFlow.setSessionState(r.id,'Started');return true}
-  if(action==='end'){if(confirm('End this session?'))ParlFlow.setSessionState(r.id,'Ended');return true}
+  if(action==='start'){ParlFlow.openStartSessionModal(r);return true}
+  if(action==='end'){if(confirm('End this ongoing session?'))ParlFlow.setSessionState(r.id,'Ended');return true}
   if(action==='vote'){ParlFlow.openVoteModal(r,()=>PSC.render());return true}
   return false;
  },
- extra:r=>`${ParlFlow.renderDetails(r)}<h3>Recorded motions</h3>${DB.get('motions').filter(m=>m.session===r.id).map(m=>`<div>${PSC.esc(m.number)}: ${PSC.esc(m.description)} (${PSC.esc(m.status)}${m.result?` &mdash; ${PSC.esc(m.result)}`:''})</div>`).join('')||'None.'}`});
+ extra:r=>`${r.actualStart?`<h3>Session Timing &amp; Quorum</h3><p><strong>Actual Start:</strong> ${PSC.esc(r.actualStart)}${r.actualEnd?` &middot; <strong>Ended:</strong> ${PSC.esc(r.actualEnd)}`:''}${r.quorumTotal!=null?`<br><strong>Quorum at Start:</strong> ${r.quorumPresent}/${r.quorumTotal} present (Required: ${r.quorumRequired})${r.quorumRule?` — <em>Override: ${PSC.esc(r.quorumRule)}</em>`:''}`:''}</p>`:''}${ParlFlow.renderDetails(r)}<h3>Recorded motions</h3>${DB.get('motions').filter(m=>m.session===r.id).map(m=>`<div>${PSC.esc(m.number)}: ${PSC.esc(m.description)} (${PSC.esc(m.status)}${m.result?` &mdash; ${PSC.esc(m.result)}`:''})</div>`).join('')||'None.'}`});

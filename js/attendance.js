@@ -37,9 +37,13 @@ const AttBoard=(()=>{
       id:DB.id(),
       number:`Q${q}-${year}`,
       title:`Q${q} ${year} Regular Meeting`,
-      date:`${year}-${m}-15T09:00`,
+      type:'Regular',
+      date:`${year}-${m}-15`,
+      startTime:'09:00',
       venue:'PSC Conference Hall',
-      officer:''
+      officer:'',
+      secretary:'',
+      sessionStatus:'Scheduled'
     };
     ses.push(created);
     DB.set('sessions',ses);
@@ -396,6 +400,13 @@ const AttBoard=(()=>{
       PSC.render();
     });
 
+    document.getElementById('ended-pager')?.addEventListener('click',ev=>{
+      const btn=ev.target.closest('[data-ep]');
+      if(!btn||btn.disabled)return;
+      s.endedPage=parseInt(btn.dataset.ep,10)||1;
+      PSC.render();
+    });
+
     // Handle direct QR code scan navigation (#attendance?qr=1&office=...&year=...&q=...)
     const qIdx=location.hash.indexOf('?');
     if(qIdx!==-1){
@@ -462,20 +473,61 @@ const AttBoard=(()=>{
   function renderScanner(){
     stopScanner();
     const e=PSC.esc;
-    const sc=PSC.state.qrScan||={decoded:null,recent:[],camErr:''};
+    const sc=PSC.state.qrScan||={decoded:null,recent:[],camErr:'',sessionId:''};
     const dec=sc.decoded;
+    const allSessions=DB.get('sessions');
+    const ongoingSessions=allSessions.filter(x=>x.sessionStatus==='Ongoing'||x.sessionStatus==='Started');
+    if(ongoingSessions.length){
+      if(!sc.sessionId||!ongoingSessions.some(x=>x.id===sc.sessionId))sc.sessionId=ongoingSessions[0].id;
+    }else if(sc.sessionId&&!allSessions.some(x=>x.id===sc.sessionId)){
+      sc.sessionId='';
+    }
+    const targetSession=ongoingSessions.find(x=>x.id===sc.sessionId)||null;
     const offices=getOffices();
     const matchedOffice=dec?.office?offices.find(o=>o.name.toLowerCase()===dec.office.toLowerCase()):null;
     const allReps=DB.get('representatives').filter(r=>r.status==='Active');
     const officeReps=dec?.office?allReps.filter(r=>(r.office||'').trim().toLowerCase()===dec.office.trim().toLowerCase()):allReps;
     const targetReps=officeReps.length?officeReps:allReps;
-    const qSessions=dec?DB.get('sessions').filter(x=>yOf(x.date)===dec.year&&qOf(x.date)===dec.q):[];
+    const sesAttCount=targetSession?DB.get('attendance').filter(a=>a.session===targetSession.id&&(a.status==='Present'||a.status==='Late')).length:0;
+    const sesDateStr=s=>{const d=(s?.date||'').slice(0,10),t=s?.startTime||((s?.date||'').includes('T')?s.date.slice(11,16):'');return [d,t].filter(Boolean).join(' ')};
 
     const logoHtml=matchedOffice?.logo?.data
       ?`<img src="${e(matchedOffice.logo.data)}" alt="">`
       :`<span>${e(initials(dec?.office||'PSC'))}</span>`;
 
+    const ongoingBanner=targetSession?`
+      <div class="sip-banner qr-ongoing-bar" aria-label="Currently Ongoing Session">
+        <div class="sip-top">
+          <span class="sip-live"><i class="sip-dot"></i>CURRENTLY ONGOING SESSION</span>
+          <span class="badge Ongoing">Ongoing</span>
+          ${targetSession.type?`<span class="badge ${e(targetSession.type)}">${e(targetSession.type)}</span>`:''}
+          ${ongoingSessions.length>1?`<select id="qr-ongoing-sel" class="qr-ongoing-sel" aria-label="Select Ongoing Session">${ongoingSessions.map(x=>`<option value="${e(x.id)}" ${x.id===targetSession.id?'selected':''}>#${e(x.number)} — ${e(x.title)}</option>`).join('')}</select>`:''}
+        </div>
+        <div class="sip-grid">
+          <div><small>SESSION</small><strong>#${e(targetSession.number)} &mdash; ${e(targetSession.title)}</strong></div>
+          <div><small>DATE &amp; START</small><strong>${e(targetSession.actualStart||sesDateStr(targetSession))}</strong></div>
+          <div><small>VENUE</small><strong>${e(targetSession.venue||'-')}</strong></div>
+          <div><small>PRESIDING OFFICER</small><strong>${e(targetSession.officer||'-')}</strong></div>
+          <div><small>RECORDED PRESENT</small><strong>${sesAttCount} / ${allReps.length} Active Reps</strong></div>
+        </div>
+        <div class="qr-ongoing-note">All scanned attendance check-ins will be recorded automatically to <strong>#${e(targetSession.number)} &mdash; ${e(targetSession.title)}</strong>.</div>
+      </div>
+    `:`
+      <div class="pf-alert pf-alert-warn qr-no-ongoing">
+        <div><strong>No Session Currently Ongoing.</strong> Start a session in <a href="#sessions">Parliamentary System</a> so scanned attendance is recorded to the active ongoing session.</div>
+        ${allSessions.length?`<label class="qr-fallback-ses">Or target a Scheduled Session:
+          <select id="qr-fallback-sel">
+            <option value="">Auto-create quarterly meeting</option>
+            ${allSessions.filter(x=>x.sessionStatus!=='Ended').map(x=>`<option value="${e(x.id)}" ${x.id===sc.sessionId?'selected':''}>#${e(x.number)} — ${e(x.title)} [${e(x.sessionStatus||'Scheduled')}]</option>`).join('')}
+          </select>
+        </label>`:''}
+      </div>
+    `;
+
+    const effectiveSession=targetSession||allSessions.find(x=>x.id===sc.sessionId)||null;
+
     main.innerHTML=`<h1>Scan Attendance QR</h1>
+      ${ongoingBanner}
       <div class="qr-scan-grid">
         <section class="qr-card">
           <div class="qr-card-head">
@@ -522,12 +574,10 @@ const AttBoard=(()=>{
             </div>
             ${targetReps.length?`
               <form id="qr-rec-form">
-                <label>Meeting / Session (Q${dec.q} ${dec.year})
-                  <select name="session">
-                    <option value="">Auto: Q${dec.q} ${dec.year} Regular Meeting</option>
-                    ${qSessions.map(x=>`<option value="${e(x.id)}" ${x.id===dec.session?'selected':''}>${e(x.title)} (${e(x.date.slice(0,10))})</option>`).join('')}
-                  </select>
-                </label>
+                <div class="qr-target-ses">
+                  <span>Recording To Session:</span>
+                  <strong>${effectiveSession?`#${e(effectiveSession.number)} — ${e(effectiveSession.title)} (${e(effectiveSession.sessionStatus||'Scheduled')})`:`Auto: Q${dec.q} ${dec.year} Regular Meeting`}</strong>
+                </div>
                 <label>Representative *
                   <select name="member" required>
                     <option value="">Select representative</option>
@@ -551,12 +601,15 @@ const AttBoard=(()=>{
           <div class="qr-recent">
             <h4>Recent QR Check-Ins (${sc.recent.length})</h4>
             ${sc.recent.length?sc.recent.slice(0,8).map(x=>`<div class="qr-rec-row">
-              <div><strong>${e(x.name)}</strong><div class="att-muted">${e(x.office||'PSC')} &middot; Q${x.q} ${x.year} &middot; ${e(x.at)}</div></div>
+              <div><strong>${e(x.name)}</strong><div class="att-muted">${e(x.sessionTitle||`Q${x.q} ${x.year}`)} &middot; ${e(x.office||'PSC')} &middot; ${e(x.at)}</div></div>
               <span class="badge ${e(x.status)}">${e(x.status)}</span>
             </div>`).join(''):'<p class="att-muted">No QR check-ins recorded in this session yet.</p>'}
           </div>
         </section>
       </div>`;
+
+    document.getElementById('qr-ongoing-sel')?.addEventListener('change',ev=>{sc.sessionId=ev.target.value;renderScanner()});
+    document.getElementById('qr-fallback-sel')?.addEventListener('change',ev=>{sc.sessionId=ev.target.value;renderScanner()});
 
     const handleDecoded=raw=>{
       const parsed=parseQrPayload(raw);
@@ -565,7 +618,7 @@ const AttBoard=(()=>{
       sc.decoded=parsed;
       sc.camErr='';
       if(parsed.office){st().office=parsed.office;st().year=parsed.year;st().quarter=parsed.q}
-      PSC.toast(`QR decoded: ${parsed.office||'Attendance'} (Q${parsed.q} ${parsed.year}).`);
+      PSC.toast(`QR decoded: ${parsed.office||'Attendance'}${effectiveSession?` → ${effectiveSession.title}`:` (Q${parsed.q} ${parsed.year})`}.`);
       renderScanner();
     };
 
@@ -652,41 +705,176 @@ const AttBoard=(()=>{
     if(recForm&&dec){
       recForm.onsubmit=ev=>{
         ev.preventDefault();
-        const mid=recForm.member.value,status=recForm.status.value,sesId=recForm.session.value||null;
+        const mid=recForm.member.value,status=recForm.status.value;
+        const sesId=effectiveSession?.id||null;
+        const recYear=effectiveSession?yOf(effectiveSession.date)||dec.year:dec.year;
+        const recQ=effectiveSession?qOf(effectiveSession.date)||dec.q:dec.q;
         if(!mid)return PSC.toast('Please select a representative.',1);
-        recordStatus(mid,dec.year,dec.q,status,sesId);
-        sc.recent.unshift({name:PSC.name('representatives',mid),office:dec.office,year:dec.year,q:dec.q,status,at:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})});
-        PSC.toast(`Recorded ${status} for ${PSC.name('representatives',mid)}.`);
+        recordStatus(mid,recYear,recQ,status,sesId);
+        const sesTitle=effectiveSession?`#${effectiveSession.number} ${effectiveSession.title}`:`Q${recQ} ${recYear} Regular Meeting`;
+        sc.recent.unshift({name:PSC.name('representatives',mid),office:dec.office,sessionTitle:sesTitle,year:recYear,q:recQ,status,at:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})});
+        PSC.toast(`Recorded ${status} for ${PSC.name('representatives',mid)} (${sesTitle}).`);
         renderScanner();
       };
       document.getElementById('qr-mark-all')?.addEventListener('click',()=>{
-        const sesId=recForm.session.value||null;
+        const sesId=effectiveSession?.id||null;
+        const recYear=effectiveSession?yOf(effectiveSession.date)||dec.year:dec.year;
+        const recQ=effectiveSession?qOf(effectiveSession.date)||dec.q:dec.q;
+        const sesTitle=effectiveSession?`#${effectiveSession.number} ${effectiveSession.title}`:`Q${recQ} ${recYear} Regular Meeting`;
         const at=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
         for(const r of officeReps){
-          recordStatus(r.id,dec.year,dec.q,'Present',sesId);
-          sc.recent.unshift({name:r.name,office:dec.office,year:dec.year,q:dec.q,status:'Present',at});
+          recordStatus(r.id,recYear,recQ,'Present',sesId);
+          sc.recent.unshift({name:r.name,office:dec.office,sessionTitle:sesTitle,year:recYear,q:recQ,status:'Present',at});
         }
-        PSC.toast(`Marked all ${officeReps.length} representative(s) in ${dec.office} Present.`);
+        PSC.toast(`Marked all ${officeReps.length} representative(s) Present for ${sesTitle}.`);
         renderScanner();
       });
     }
   }
 
-  return { renderHtml, bind, renderScanner, stopScanner, parseQrPayload };
+  function renderEndedSessions(){
+    const e=PSC.esc;
+    const ended=DB.get('sessions')
+      .filter(s=>s.sessionStatus==='Ended')
+      .sort((a,b)=>String(b.actualEnd||b.date||'').localeCompare(String(a.actualEnd||a.date||'')));
+    const allAtt=DB.get('attendance');
+    const allReps=DB.get('representatives');
+    const allVotes=DB.get('votes');
+    const allProcs=DB.get('proceedings');
+    const repById=new Map(allReps.map(r=>[r.id,r]));
+    const sesDateStr=s=>{const d=(s?.date||'').slice(0,10),t=s?.startTime||((s?.date||'').includes('T')?s.date.slice(11,16):'');return [d,t].filter(Boolean).join(' ')};
+
+    if(!ended.length){
+      return `<section class="ended-ses-box" aria-label="Ended Sessions">
+        <div class="ended-ses-hdr"><h3>Ended Sessions &amp; Participating Representatives (0)</h3></div>
+        <p class="att-muted ended-empty">No ended sessions yet. Once an Administrator ends a parliamentary session, the session record and participating representatives will appear here.</p>
+      </section>`;
+    }
+
+    const s=st(),perPage=1,totalPages=ended.length||1;
+    const page=Math.min(Math.max(1,s.endedPage||1),totalPages);
+    s.endedPage=page;
+    const startIdx=(page-1)*perPage;
+    const pageItems=ended.slice(startIdx,startIdx+perPage);
+
+    const cards=pageItems.map((ses,idx)=>{
+      const sesAtt=allAtt.filter(a=>a.session===ses.id);
+      const sesVotes=allVotes.filter(v=>v.session===ses.id);
+      const sesProcs=allProcs.filter(p=>p.sessionId===ses.id);
+
+      const partMap=new Map();
+      const ensure=(id,fallbackName='')=>{
+        if(!id)return null;
+        if(!partMap.has(id)){
+          let rep=repById.get(id);
+          if(!rep&&id.startsWith('user_')){
+            const u=DB.get('users').find(x=>x.id===id.slice(5));
+            rep=u?.repId?repById.get(u.repId):allReps.find(r=>u?.name&&(r.name||'').trim().toLowerCase()===u.name.trim().toLowerCase());
+            if(!rep&&u)rep={name:u.name,code:'',position:u.position||u.role,office:u.office||'-'};
+          }
+          partMap.set(id,{
+            id,
+            name:rep?.name||fallbackName||PSC.name('representatives',id)||'(Unknown)',
+            code:rep?.code||'',
+            position:rep?.position||'-',
+            office:rep?.office||'-',
+            status:'',
+            roles:new Set()
+          });
+        }
+        return partMap.get(id);
+      };
+
+      for(const a of sesAtt){
+        const p=ensure(a.member);
+        if(p){p.status=a.status;if(a.status==='Present'||a.status==='Late')p.roles.add('Attended')}
+      }
+      for(const v of sesVotes){
+        const p=ensure(v.member,v.voterName);
+        if(p)p.roles.add('Voted');
+      }
+      for(const pr of sesProcs){
+        if(pr.proposer)ensure(pr.proposer)?.roles.add('Proposed');
+        if(pr.mover)ensure(pr.mover)?.roles.add('Moved');
+        if(pr.seconder)ensure(pr.seconder)?.roles.add('Seconded');
+        for(const c of (pr.comments||[]))if(c.member)ensure(c.member)?.roles.add('Discussed');
+      }
+
+      const participants=[...partMap.values()].sort((a,b)=>a.name.localeCompare(b.name));
+      const attendedCnt=sesAtt.filter(a=>a.status==='Present'||a.status==='Late').length;
+      const absentCnt=sesAtt.filter(a=>a.status==='Absent').length;
+
+      return `<details class="ended-card"${idx===0?' open':''}>
+        <summary class="ended-sum">
+          <div class="ended-sum-main">
+            <strong>#${e(ses.number)} &mdash; ${e(ses.title)}</strong>
+            <span class="badge Ended">Ended</span>
+            ${ses.type?`<span class="badge ${e(ses.type)}">${e(ses.type)}</span>`:''}
+            <span class="badge Present">${attendedCnt} Present</span>
+            ${absentCnt?`<span class="badge Absent">${absentCnt} Absent</span>`:''}
+            <span class="ended-rate">Rate: ${e(rate(sesAtt))}</span>
+          </div>
+          <div class="ended-sum-meta">
+            ${e(sesDateStr(ses))}${ses.venue?` &middot; ${e(ses.venue)}`:''}${ses.officer?` &middot; Presiding Officer: ${e(ses.officer)}`:''}${ses.secretary?` &middot; Secretary: ${e(ses.secretary)}`:''}${ses.actualStart?` &middot; Started: ${e(ses.actualStart)}`:''}${ses.actualEnd?` &middot; Ended: ${e(ses.actualEnd)}`:''}
+          </div>
+        </summary>
+        <div class="ended-body">
+          ${participants.length?`<div class="scroll">
+            <table class="ended-tbl">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>REPRESENTATIVE</th>
+                  <th>POSITION</th>
+                  <th>OFFICE</th>
+                  <th>ATTENDANCE</th>
+                  <th>PARTICIPATION</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${participants.map((p,i)=>`<tr>
+                  <td>${i+1}</td>
+                  <td><strong>${e(p.name)}</strong>${p.code?` <span class="vote-code">${e(p.code)}</span>`:''}</td>
+                  <td>${e(p.position)}</td>
+                  <td>${e(p.office)}</td>
+                  <td>${p.status?`<span class="badge ${e(p.status)}">${e(p.status)}</span>`:'<span class="badge">Recorded via Activity</span>'}</td>
+                  <td>${p.roles.size?[...p.roles].map(r=>`<span class="ended-chip">${e(r)}</span>`).join(' '):'<span class="att-none">&mdash;</span>'}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>`:'<p class="att-muted ended-empty">No representative attendance or participation was recorded for this session.</p>'}
+        </div>
+      </details>`;
+    }).join('');
+
+    const pageBtns=Array.from({length:totalPages},(_,i)=>i+1)
+      .map(n=>`<button type="button" class="${n===page?'ended-pg-on':'alt'}" data-ep="${n}" aria-current="${n===page?'page':'false'}">${n}</button>`).join('');
+
+    return `<section class="ended-ses-box" aria-label="Ended Sessions">
+      <div class="ended-ses-hdr">
+        <h3>Ended Sessions &amp; Participating Representatives (${ended.length})</h3>
+        <small class="att-muted">Completed parliamentary sessions and their attendance / participation records</small>
+      </div>
+      <div class="ended-list">${cards}</div>
+      <div class="ended-pager" id="ended-pager">
+        <span class="att-muted">Session ${page} of ${ended.length}</span>
+        <div class="ended-pg-btns">
+          <button type="button" class="alt" data-ep="${page-1}" ${page<=1?'disabled':''}>Previous</button>
+          ${pageBtns}
+          <button type="button" class="alt" data-ep="${page+1}" ${page>=totalPages?'disabled':''}>Next</button>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  return { renderHtml, bind, renderScanner, stopScanner, parseQrPayload, renderEndedSessions };
 })();
 
 PSC.scanQR=()=>AttBoard.renderScanner();
 PSC.stopScanner=()=>AttBoard.stopScanner();
 
-PSC.register('attendance',{title:'Attendance Tracker',one:'attendance record',title1:'status',cols:['date','session','member','status'],
+PSC.register('attendance',{title:'Attendance Tracker',one:'attendance record',title1:'status',noAdd:true,hideActions:()=>PSC.user?.role==='Staff',cols:['date','session','member','status'],
  fields:[F('date','Date',{type:'date',req:1}),F('session','Meeting or Session',{ref:'sessions',req:1}),F('member','Representative',{ref:'representatives',req:1}),F('status','Status',{options:STATUSES,req:1})],
  check:(r,o)=>o.some(x=>x.session===r.session&&x.member===r.member)&&'Attendance is already recorded for this member and meeting.',
- top(){const a=DB.get('attendance'),m=DB.get('representatives');return `${AttBoard.renderHtml()}<div class="cards">${[['Total Members',m.length],...STATUSES.map(s=>[s,a.filter(x=>x.status===s).length]),['Attendance',rate(a)]].map(([t,v])=>`<div class="card">${t}<b>${v}</b></div>`).join('')}</div><details class="att-summary"><summary>Summary by representative</summary><div class="scroll"><table><tr><th>Representative</th>${STATUSES.map(s=>`<th>${s}</th>`).join('')}<th>Rate</th></tr>${m.map(p=>{const x=a.filter(y=>y.member===p.id);return `<tr><td>${PSC.esc(p.name)}</td>${STATUSES.map(s=>`<td>${x.filter(y=>y.status===s).length}</td>`).join('')}<td>${rate(x)}</td></tr>`}).join('')}</table></div></details><p class="bar">${PSC.canEdit('attendance')?'<button id="bulk">Record attendance for a meeting</button>':''}</p>`},
- after(){
-  AttBoard.bind();
-  const b=document.getElementById('bulk');if(!b)return;b.onclick=()=>{const e=PSC.esc,ses=DB.get('sessions'),mem=DB.get('representatives').filter(x=>x.status==='Active');
-  PSC.modal(`<form id="bf"><h3>Record attendance</h3><label>Meeting<select name="s" required>${ses.map(s=>`<option value="${s.id}">${e(s.title)}</option>`).join('')}</select></label>${mem.map(p=>`<label>${e(p.name)}<select name="m_${p.id}">${STATUSES.map(s=>`<option>${s}</option>`).join('')}</select></label>`).join('')}<button>Save attendance</button></form>`);
-  const load=()=>mem.forEach(p=>bf.elements['m_'+p.id].value=DB.get('attendance').find(x=>x.session===bf.s.value&&x.member===p.id)?.status||'Present');bf.s.onchange=load;load();
-  bf.onsubmit=ev=>{ev.preventDefault();const id=bf.s.value,date=ses.find(s=>s.id===id).date.slice(0,10);let all=DB.get('attendance');
-   for(const p of mem){all=all.filter(x=>!(x.session===id&&x.member===p.id));all.push({id:DB.id(),date,session:id,member:p.id,status:bf.elements['m_'+p.id].value})}
-   DB.set('attendance',all);PSC.log('Recorded meeting attendance');dlg.close();PSC.toast('Attendance saved.');PSC.render()}}}});
+ top(){const a=DB.get('attendance'),m=DB.get('representatives');return `${AttBoard.renderHtml()}${AttBoard.renderEndedSessions()}<div class="cards">${[['Total Members',m.length],...STATUSES.map(s=>[s,a.filter(x=>x.status===s).length]),['Attendance',rate(a)]].map(([t,v])=>`<div class="card">${t}<b>${v}</b></div>`).join('')}</div><details class="att-summary"><summary>Summary by representative</summary><div class="scroll"><table><tr><th>Representative</th>${STATUSES.map(s=>`<th>${s}</th>`).join('')}<th>Rate</th></tr>${m.map(p=>{const x=a.filter(y=>y.member===p.id);return `<tr><td>${PSC.esc(p.name)}</td>${STATUSES.map(s=>`<td>${x.filter(y=>y.status===s).length}</td>`).join('')}<td>${rate(x)}</td></tr>`}).join('')}</table></div></details>`},
+ after(){AttBoard.bind()}});
