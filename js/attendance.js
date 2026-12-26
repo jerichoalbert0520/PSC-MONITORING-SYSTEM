@@ -213,43 +213,77 @@ const AttBoard=(()=>{
     const officeReps=activeOffice.placeholder
       ?allReps
       :allReps.filter(r=>(r.office||'').trim().toLowerCase()===activeOffice.name.toLowerCase());
-    const repIds=new Set(officeReps.map(r=>r.id));
+    const allSessions=DB.get('sessions');
     const allAtt=DB.get('attendance');
-    const officeAtt=allAtt.filter(a=>yOf(a.date)===s.year&&(activeOffice.placeholder||repIds.has(a.member)));
-    const qAtt=q=>officeAtt.filter(a=>qOf(a.date)===q);
-    const activeQAtt=qAtt(s.quarter);
 
-    const presentCnt=activeQAtt.filter(a=>a.status==='Present').length;
-    const absentCnt=activeQAtt.filter(a=>a.status==='Absent').length;
-    const lateCnt=activeQAtt.filter(a=>a.status==='Late').length;
-    const excusedCnt=activeQAtt.filter(a=>a.status==='Excused').length;
+    const sesByQ=q=>allSessions
+      .filter(x=>yOf(x.date)===s.year&&qOf(x.date)===q)
+      .sort((a,b)=>String(a.date||'').localeCompare(String(b.date||'')));
 
-    const qSessions=DB.get('sessions').filter(x=>yOf(x.date)===s.year&&qOf(x.date)===s.quarter);
+    const attLookup=new Map();
+    for(const a of allAtt){
+      if(a.session&&a.member)attLookup.set(`${a.session}::${a.member}`,a);
+    }
+
+    const resolveSessionStatus=(ses,repId)=>{
+      const rec=attLookup.get(`${ses.id}::${repId}`);
+      if(rec){
+        if(rec.status==='Present'||rec.status==='Late')return {label:'Present',cls:'Present',raw:rec.status};
+        if(rec.status==='Absent')return {label:'Absent',cls:'Absent',raw:'Absent'};
+        if(rec.status==='Excused')return {label:'Excused',cls:'Excused',raw:'Excused'};
+      }
+      const sst=ses.sessionStatus==='Started'?'Ongoing':(ses.sessionStatus||'Scheduled');
+      if(sst==='Ongoing'||sst==='Ended')return {label:'Absent',cls:'Absent',raw:'Absent'};
+      return {label:'Scheduled',cls:'',raw:'Scheduled'};
+    };
+
+    const quarterStats=q=>{
+      const qSes=sesByQ(q);
+      let present=0,absent=0,excused=0,scheduled=0;
+      for(const rep of officeReps){
+        for(const ses of qSes){
+          const stInfo=resolveSessionStatus(ses,rep.id);
+          if(stInfo.label==='Present')present++;
+          else if(stInfo.label==='Absent')absent++;
+          else if(stInfo.label==='Excused')excused++;
+          else scheduled++;
+        }
+      }
+      const total=present+absent;
+      const pct=total?Math.round(present/total*100)+'%':'n/a';
+      return {qSes,present,absent,excused,scheduled,total,pct};
+    };
+
+    const activeQ=quarterStats(s.quarter);
+    const qSessions=activeQ.qSes;
     if(s.session&&!qSessions.some(x=>x.id===s.session))s.session='';
     const qrPayload=buildQrUrl(activeOffice.placeholder?'':activeOffice.name,s.year,s.quarter,s.session);
 
-    const years=[2025,2026,2027,2028,2029];
+    const years=[...new Set([2025,2026,2027,2028,2029,...allSessions.map(x=>yOf(x.date)).filter(Boolean)])].sort((a,b)=>a-b);
     const logoInner=activeOffice.logo?.data
       ?`<img src="${e(activeOffice.logo.data)}" alt="${e(activeOffice.name)} logo">`
       :`<span class="att-logo-txt">${activeOffice.placeholder?'OFFICE<br>LOGO':e(initials(activeOffice.name))}</span>`;
 
     const repRows=officeReps.map(rep=>{
-      const cells=QUARTERS.map(q=>{
-        const recs=officeAtt.filter(a=>a.member===rep.id&&qOf(a.date)===q);
-        const p=recs.filter(a=>a.status==='Present').length;
-        const ab=recs.filter(a=>a.status==='Absent').length;
-        const lt=recs.filter(a=>a.status==='Late').length;
-        const ex=recs.filter(a=>a.status==='Excused').length;
-        const latest=recs[recs.length-1]?.status||'';
-        const statusView=recs.length===0
-          ?`<span class="att-none">&mdash;</span>`
-          :recs.length===1
-            ?`<span class="badge ${e(latest)}">${e(latest)}</span>`
-            :`<span class="badge Present">P: ${p}</span> <span class="badge Absent">A: ${ab}</span>${lt?` <span class="badge">L: ${lt}</span>`:''}${ex?` <span class="badge">E: ${ex}</span>`:''}`;
-        const quick=canEdit?`<div class="att-q-acts"><button type="button" class="att-qbtn p${latest==='Present'?' on':''}" data-mark="Present" data-m="${e(rep.id)}" data-q="${q}" title="Mark Present for Q${q} ${s.year}">P</button><button type="button" class="att-qbtn a${latest==='Absent'?' on':''}" data-mark="Absent" data-m="${e(rep.id)}" data-q="${q}" title="Mark Absent for Q${q} ${s.year}">A</button></div>`:'';
-        return `<td class="${q===s.quarter?'att-col-on':''}"><div class="att-cell">${statusView}${quick}</div></td>`;
-      }).join('');
-      return `<tr><td><strong>${e(rep.name)}</strong>${rep.position?`<div class="att-sub">${e(rep.position)}</div>`:''}</td>${cells}</tr>`;
+      const qSes=qSessions;
+      let cellHtml='';
+      if(!qSes.length){
+        cellHtml=`<span class="att-none">No session in Q${s.quarter} ${s.year}</span>`;
+      }else{
+        const entries=qSes.map(ses=>{
+          const stInfo=resolveSessionStatus(ses,rep.id);
+          const dt=(ses.date||'').slice(0,10);
+          return `<div class="att-ses-item">
+            <div class="att-ses-meta">
+              <strong title="${e(ses.title)}">${e(ses.title)}</strong>
+              ${dt?`<small>${e(dt)}</small>`:''}
+            </div>
+            <span class="badge ${e(stInfo.cls)}" title="${e(stInfo.raw)}">${e(stInfo.label)}</span>
+          </div>`;
+        }).join('');
+        cellHtml=`<div class="att-ses-list">${entries}</div>`;
+      }
+      return `<tr><td><strong>${e(rep.name)}</strong>${rep.position?`<div class="att-sub">${e(rep.position)}</div>`:''}</td><td class="att-col-on">${cellHtml}</td></tr>`;
     }).join('');
 
     return `<section class="att-board" aria-label="Office Quarterly Attendance Tracker">
@@ -299,49 +333,47 @@ const AttBoard=(()=>{
         <div class="att-status-strip">
           <div class="att-stat present">
             <span class="att-stat-lbl">Present</span>
-            <strong>${presentCnt}</strong>
+            <strong>${activeQ.present}</strong>
             <small>Q${s.quarter} ${s.year}</small>
           </div>
           <div class="att-stat absent">
             <span class="att-stat-lbl">Absent</span>
-            <strong>${absentCnt}</strong>
+            <strong>${activeQ.absent}</strong>
             <small>Q${s.quarter} ${s.year}</small>
           </div>
           <div class="att-stat rate">
             <span class="att-stat-lbl">Attendance Rate</span>
-            <strong>${rate(activeQAtt)}</strong>
-            <small>${lateCnt?`Late: ${lateCnt}`:''}${lateCnt&&excusedCnt?' &middot; ':''}${excusedCnt?`Excused: ${excusedCnt}`:''}${!lateCnt&&!excusedCnt?`${activeQAtt.length} record(s)`:''}</small>
+            <strong>${activeQ.pct}</strong>
+            <small>${activeQ.qSes.length} session(s)${activeQ.excused?` &middot; Excused: ${activeQ.excused}`:''}</small>
           </div>
         </div>
 
         <div class="att-q-overview">
           ${QUARTERS.map(q=>{
-            const qa=qAtt(q);
-            const p=qa.filter(a=>a.status==='Present').length;
-            const ab=qa.filter(a=>a.status==='Absent').length;
+            const qs=quarterStats(q);
             return `<button type="button" class="att-q-mini${q===s.quarter?' on':''}" data-q="${q}">
               <b>Q${q} ${s.year}</b>
-              <span><i class="dot-p"></i>Present: ${p}</span>
-              <span><i class="dot-a"></i>Absent: ${ab}</span>
+              <span><i class="dot-p"></i>Present: ${qs.present}</span>
+              <span><i class="dot-a"></i>Absent: ${qs.absent}</span>
             </button>`;
           }).join('')}
         </div>
 
         <div class="att-matrix-wrap">
           <div class="att-matrix-head">
-            <h3>Quarterly Attendance &mdash; ${e(activeOffice.placeholder?'All Representatives':activeOffice.name)} (${s.year})</h3>
-            ${canEdit?'<small class="att-muted">Click <b>P</b> (Present) or <b>A</b> (Absent) in any quarter to update</small>':''}
+            <h3>Quarterly Attendance &mdash; ${e(activeOffice.placeholder?'All Representatives':activeOffice.name)} (Q${s.quarter} ${s.year})</h3>
+            <small class="att-muted">Representative Present / Absent status per session or meeting</small>
           </div>
           <div class="scroll att-matrix-scroll">
             <table class="att-matrix">
               <thead>
                 <tr>
                   <th>Representative</th>
-                  ${QUARTERS.map(q=>`<th class="${q===s.quarter?'att-col-on':''}">Q${q}${q===1?` ${s.year}`:''}</th>`).join('')}
+                  <th class="att-col-on">Q${s.quarter} ${s.year}</th>
                 </tr>
               </thead>
               <tbody>
-                ${repRows||`<tr><td colspan="5" class="att-empty-row">No representatives assigned to ${e(activeOffice.placeholder?'any office':activeOffice.name)} yet. ${canEdit?'Add representatives under <a href="#representatives">Representatives</a> with this office name, or use <strong>Record attendance for a meeting</strong> below.':''}</td></tr>`}
+                ${repRows||`<tr><td colspan="2" class="att-empty-row">No representatives assigned to ${e(activeOffice.placeholder?'any office':activeOffice.name)} yet.</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -390,15 +422,6 @@ const AttBoard=(()=>{
     document.getElementById('att-qr-enlarge')?.addEventListener('click',openPoster);
     document.getElementById('att-qr-preview')?.addEventListener('click',openPoster);
     document.getElementById('att-qr-checkin')?.addEventListener('click',()=>openCheckInModal(activeOffice.placeholder?'':activeOffice.name,s.year,s.quarter,s.session));
-
-    document.querySelector('.att-matrix')?.addEventListener('click',ev=>{
-      const btn=ev.target.closest('[data-mark]');
-      if(!btn||!PSC.canEdit('attendance'))return;
-      const q=parseInt(btn.dataset.q,10);
-      recordStatus(btn.dataset.m,s.year,q,btn.dataset.mark,q===s.quarter?s.session||null:null);
-      PSC.toast(`Marked ${btn.dataset.mark} for Q${q} ${s.year}.`);
-      PSC.render();
-    });
 
     document.getElementById('ended-pager')?.addEventListener('click',ev=>{
       const btn=ev.target.closest('[data-ep]');
@@ -971,5 +994,5 @@ PSC.stopScanner=()=>AttBoard.stopScanner();
 PSC.register('attendance',{title:'Attendance Tracker',one:'attendance record',title1:'status',noAdd:true,noList:true,hideActions:()=>PSC.user?.role==='Staff',cols:['date','session','member','status'],
  fields:[F('date','Date',{type:'date',req:1}),F('session','Meeting or Session',{ref:'sessions',req:1}),F('member','Representative',{ref:'representatives',req:1}),F('status','Status',{options:STATUSES,req:1})],
  check:(r,o)=>o.some(x=>x.session===r.session&&x.member===r.member)&&'Attendance is already recorded for this member and meeting.',
- top(){return `${AttBoard.renderHtml()}${AttBoard.renderEndedSessions()}`},
+ top(){return AttBoard.renderHtml()},
  after(){AttBoard.bind()}});

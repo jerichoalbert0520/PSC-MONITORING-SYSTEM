@@ -363,15 +363,55 @@ const ParlFlow=(()=>{
     };
   }
 
+  function formatSessionDuration(ses){
+    if(!ses)return '';
+    const startMs=ses.actualStartIso?Date.parse(ses.actualStartIso):(ses.actualStart?Date.parse(ses.actualStart):NaN);
+    if(!Number.isFinite(startMs))return '';
+    const ongoing=sessionState(ses)==='Ongoing'&&!ses.actualEnd&&!ses.actualEndIso;
+    const endMs=ses.actualEndIso?Date.parse(ses.actualEndIso):(ses.actualEnd?Date.parse(ses.actualEnd):(ongoing?Date.now():NaN));
+    if(!Number.isFinite(endMs)||endMs<startMs)return '';
+    const totalSec=Math.max(0,Math.floor((endMs-startMs)/1000));
+    const hrs=Math.floor(totalSec/3600);
+    const mins=Math.floor((totalSec%3600)/60);
+    const secs=totalSec%60;
+    const parts=[];
+    if(hrs)parts.push(`${hrs} ${hrs===1?'hour':'hours'}`);
+    if(mins)parts.push(`${mins} ${mins===1?'minute':'minutes'}`);
+    if(secs||!parts.length)parts.push(`${secs} ${secs===1?'second':'seconds'}`);
+    return parts.join(' ')+(ongoing?' (Ongoing)':'');
+  }
+
+  function formatMinutes(ses){
+    const dur=formatSessionDuration(ses);
+    const raw=String(ses?.minutes||'').trim();
+    if(!dur)return raw;
+    if(/Session Duration:/i.test(raw))return raw;
+    const timing=[ses.actualStart?`Started: ${ses.actualStart}`:'',ses.actualEnd?`Ended: ${ses.actualEnd}`:''].filter(Boolean).join(' — ');
+    const line=`Session Duration: ${dur}${timing?` (${timing})`:''}`;
+    return raw?`${line}\n${raw}`:line;
+  }
+
   function setSessionState(sessionId,nextState){
     if(!PSC.isAdmin())return PSC.toast('Only Administrators can start or end a session.',1);
     const all=DB.get('sessions');
     const idx=all.findIndex(s=>s.id===sessionId);
     if(idx<0)return;
     if(nextState==='Ongoing'||nextState==='Started')return openStartSessionModal(all[idx]);
-    all[idx]={...all[idx],sessionStatus:nextState,actualEnd:nextState==='Ended'?new Date().toLocaleString():all[idx].actualEnd};
+    const now=new Date();
+    const updated={
+      ...all[idx],
+      sessionStatus:nextState,
+      actualEnd:nextState==='Ended'?now.toLocaleString():all[idx].actualEnd,
+      actualEndIso:nextState==='Ended'?now.toISOString():all[idx].actualEndIso
+    };
+    if(nextState==='Ended'){
+      const cleanedMin=String(updated.minutes||'').replace(/^Session Duration:[^\n]*\n?/i,'').trim();
+      updated.minutes=formatMinutes({...updated,minutes:cleanedMin});
+      updated.duration=formatSessionDuration(updated);
+    }
+    all[idx]=updated;
     if(!DB.set('sessions',all))return;
-    PSC.log(`Ended session ${all[idx].title}`);
+    PSC.log(`Ended session ${all[idx].title}${updated.duration?` (Duration: ${updated.duration})`:''}`);
     PSC.toast(`Session "${all[idx].title}" is now ${nextState}.`);
     PSC.render();
   }
@@ -514,14 +554,12 @@ const ParlFlow=(()=>{
     }
     const proposals=items.map((x,i)=>`${i+1}. ${x.title} (by ${repName(x.proposer)})`).join('\n');
     const motions=items.filter(x=>x.motionText).map(x=>`${x.motionNo}: ${x.motionText} [Moved: ${repName(x.mover)}${x.seconder?`, Seconded: ${voterName(x.seconder)}`:''}]`).join('\n');
-    const discussion=items.flatMap(x=>(x.comments||[]).map(c=>`[${x.title}] ${repName(c.member)} (${c.stance||'Comment'}): ${c.text}`)).join('\n');
     const votes=items.filter(x=>x.maxStep>=5).map(x=>`${x.title}: ${summarizeVotes(sessionId,'item_'+x.id).text}`).join('\n');
     const decisions=items.filter(x=>x.decision).map(x=>`${x.title}: ${x.decision}${x.resolutionNo?` (${x.resolutionNo})`:''}`).join('\n');
     sessions[idx]={
       ...sessions[idx],
       proposals:proposals||sessions[idx].proposals||'',
       motions:motions||sessions[idx].motions||'',
-      discussion:discussion||sessions[idx].discussion||'',
       votes:votes||sessions[idx].votes||'',
       decisions:decisions||sessions[idx].decisions||''
     };
@@ -1418,11 +1456,13 @@ const ParlFlow=(()=>{
     if(!openSes.length){
       const closedHtml=closedSes.length?`<div class="sv-closed"><h3>Closed Session Results</h3>${closedSes.map(ses=>{
         const items=allItems().filter(x=>x.sessionId===ses.id);
-        return `<div class="sv-closed-card"><div><strong>#${e(ses.number)} &mdash; ${e(ses.title)}</strong> <span class="badge Ended">Ended</span><div class="pf-muted">${e((ses.date||'').replace('T',' '))} &middot; ${e(ses.venue)}</div></div>${items.length?items.map(x=>{const sm=summarizeVotes(ses.id,'item_'+x.id);return `<div class="sv-closed-item"><span>${e(x.title)}</span><span class="badge ${x.decision==='Approved'?'Approved':x.decision==='Rejected'?'Rejected':''}">${e(sm.text)}</span></div>`}).join(''):`<div class="sv-closed-item"><span>General Session</span><span class="badge">${e(summarizeVotes(ses.id,'session').text)}</span></div>`}</div>`;
+        const dur=formatSessionDuration(ses);
+        return `<div class="sv-closed-card"><div class="sv-closed-top"><div><strong>#${e(ses.number)} &mdash; ${e(ses.title)}</strong> <span class="badge Ended">Ended</span><div class="pf-muted">${e((ses.date||'').replace('T',' '))} &middot; ${e(ses.venue)}${dur?` &middot; Duration: <strong>${e(dur)}</strong>`:''}</div></div><button type="button" class="alt att-xs" data-view-ses="${e(ses.id)}">View Minutes</button></div>${items.length?items.map(x=>{const sm=summarizeVotes(ses.id,'item_'+x.id);return `<div class="sv-closed-item"><span>${e(x.title)}</span><span class="badge ${x.decision==='Approved'?'Approved':x.decision==='Rejected'?'Rejected':''}">${e(sm.text)}</span></div>`}).join(''):`<div class="sv-closed-item"><span>General Session</span><span class="badge">${e(summarizeVotes(ses.id,'session').text)}</span></div>`}</div>`;
       }).join('')}</div>`:'';
       main.innerHTML=`<h1>Voting</h1>${renderPreVerificationBoard()}${renderSecondBoard()}<section class="pf-board"><div class="pf-empty"><h3>No Active Voting Session</h3><p>Voting is currently closed. Once enough representatives enter a Scheduled session to meet quorum (or an <strong>Administrator</strong> starts a session), it will start automatically and appear here.</p></div>${closedHtml}</section>`;
       bindPreVerification(renderVotingPage);
       bindSecondBoard(renderVotingPage);
+      main.querySelectorAll('[data-view-ses]').forEach(btn=>btn.onclick=()=>{const ses=DB.get('sessions').find(x=>x.id===btn.dataset.viewSes);if(ses)PSC.view('sessions',ses)});
       return;
     }
 
@@ -1724,12 +1764,12 @@ const ParlFlow=(()=>{
     });
   }
 
-  return { renderBoard, bind, openVoteModal, renderDetails, renderVotingPage, renderSecondBoard, bindSecondBoard, renderPreVerificationBoard, bindPreVerification, enterSessionLobby, sessionState, setSessionState, openStartSessionModal, checkSessionDetails, checkQuorum, checkVotingEligibility, checkSecondEligibility, toggleSecond, getSeconders, summarizeVotes, isItemLocked, isItemVotingOpen, isSecondOpen };
+  return { renderBoard, bind, openVoteModal, renderDetails, renderVotingPage, renderSecondBoard, bindSecondBoard, renderPreVerificationBoard, bindPreVerification, enterSessionLobby, sessionState, setSessionState, openStartSessionModal, checkSessionDetails, checkQuorum, checkVotingEligibility, checkSecondEligibility, toggleSecond, getSeconders, summarizeVotes, isItemLocked, isItemVotingOpen, isSecondOpen, formatSessionDuration, formatMinutes };
 })();
 
 PSC.voting=()=>ParlFlow.renderVotingPage();
 
-PSC.register('sessions',{title:'Parliamentary System',one:'Session',title1:'title',upperForm:true,cols:['number','title','type','date','startTime','venue','officer','secretary','sessionStatus'],
+PSC.register('sessions',{title:'Parliamentary System',one:'Session',title1:'title',upperForm:true,twoColForm:true,cols:['number','title','type','date','startTime','venue','officer','secretary','sessionStatus'],
  fields:[
   F('number','Session Number',R),
   F('title','Session Title',R),
@@ -1743,11 +1783,9 @@ PSC.register('sessions',{title:'Parliamentary System',one:'Session',title1:'titl
   long('agenda','Agenda Items'),
   long('motions','Motions Presented'),
   long('proposals','Proposals'),
-  long('discussion','Discussions and Deliberations'),
-  long('actions','Proposed Actions'),
   long('votes','Voting Results'),
   long('decisions','Decisions and Approved Matters'),
-  long('minutes','Meeting Minutes'),
+  F('minutes','Meeting Minutes',{type:'textarea',format:r=>ParlFlow.formatMinutes(r)}),
   long('remarks','Remarks')
  ],
  check:(r,o)=>o.some(x=>x.number===r.number)&&'Session number already exists.',
@@ -1764,4 +1802,4 @@ PSC.register('sessions',{title:'Parliamentary System',one:'Session',title1:'titl
   if(action==='vote'){ParlFlow.openVoteModal(r,()=>PSC.render());return true}
   return false;
  },
- extra:r=>`${r.actualStart?`<h3>Session Timing &amp; Quorum</h3><p><strong>Actual Start:</strong> ${PSC.esc(r.actualStart)}${r.actualEnd?` &middot; <strong>Ended:</strong> ${PSC.esc(r.actualEnd)}`:''}${r.quorumTotal!=null?`<br><strong>Quorum at Start:</strong> ${r.quorumPresent}/${r.quorumTotal} present (Required: ${r.quorumRequired})${r.quorumRule?` — <em>Override: ${PSC.esc(r.quorumRule)}</em>`:''}`:''}</p>`:''}${ParlFlow.renderDetails(r)}<h3>Recorded motions</h3>${DB.get('motions').filter(m=>m.session===r.id).map(m=>`<div>${PSC.esc(m.number)}: ${PSC.esc(m.description)} (${PSC.esc(m.status)}${m.result?` &mdash; ${PSC.esc(m.result)}`:''})</div>`).join('')||'None.'}`});
+ extra:r=>{const dur=ParlFlow.formatSessionDuration(r);return `${r.actualStart?`<h3>Session Timing &amp; Quorum</h3><p><strong>Actual Start:</strong> ${PSC.esc(r.actualStart)}${r.actualEnd?` &middot; <strong>Ended:</strong> ${PSC.esc(r.actualEnd)}`:''}${dur?` &middot; <strong>Duration:</strong> ${PSC.esc(dur)}`:''}${r.quorumTotal!=null?`<br><strong>Quorum at Start:</strong> ${r.quorumPresent}/${r.quorumTotal} present (Required: ${r.quorumRequired})${r.quorumRule?` — <em>Override: ${PSC.esc(r.quorumRule)}</em>`:''}`:''}</p>`:''}${ParlFlow.renderDetails(r)}<h3>Recorded motions</h3>${DB.get('motions').filter(m=>m.session===r.id).map(m=>`<div>${PSC.esc(m.number)}: ${PSC.esc(m.description)} (${PSC.esc(m.status)}${m.result?` &mdash; ${PSC.esc(m.result)}`:''})</div>`).join('')||'None.'}`}});

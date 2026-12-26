@@ -7,15 +7,17 @@ const PSC={mods:{},user:null,state:{},
  toast(m,bad){const d=document.createElement('div');d.textContent=m;if(bad)d.className='bad';toast.append(d);setTimeout(()=>d.remove(),3000)},
  log(t){DB.set('activity',[{t,by:this.user.name,at:new Date().toLocaleString()},...DB.get('activity')].slice(0,30))},
  name(ref,id){const r=DB.get(ref).find(x=>x.id===id);return r?r[this.mods[ref].title1]:id?'(removed)':''},
- text(f,r){if(f.k==='date'&&f.type==='date')return String(r[f.k]??'').slice(0,10);if(f.k==='startTime'&&!r[f.k]&&String(r.date||'').includes('T'))return String(r.date).slice(11,16);return f.ref?this.name(f.ref,r[f.k]):f.type==='file'?(r[f.k]?.name||''):String(r[f.k]??'').replace('T',' ')},
- modal(html,noClose){dlg.classList.toggle('dlg-wide',html.includes('res-det-modal'));dlg.innerHTML=html+(noClose?'':'<p><button type="button" class="alt" onclick="dlg.close()">Close</button></p>');if(!dlg.open)dlg.showModal()},
+ text(f,r){if(f.format)return f.format(r);if(f.k==='date'&&f.type==='date')return String(r[f.k]??'').slice(0,10);if(f.k==='startTime'&&!r[f.k]&&String(r.date||'').includes('T'))return String(r.date).slice(11,16);return f.ref?this.name(f.ref,r[f.k]):f.type==='file'?(r[f.k]?.name||''):f.type==='datetime-local'?String(r[f.k]??'').replace('T',' '):String(r[f.k]??'')},
+ modal(html,noClose){dlg.classList.toggle('dlg-wide',/res-det-modal|two-col-form/.test(html));dlg.innerHTML=html+(noClose?'':'<p><button type="button" class="alt" onclick="dlg.close()">Close</button></p>');if(!dlg.open)dlg.showModal()},
  form(k,row={},done){if(!(row.id?this.canModify(k):this.canEdit(k)))return this.toast('Only Administrators can perform this action.',1);const m=this.mods[k],e=this.esc;
   const input=f=>{let v=row[f.k]??f.def??'';if(f.type==='date'&&v)v=String(v).slice(0,10);if(f.k==='startTime'&&!v&&String(row.date||'').includes('T'))v=String(row.date).slice(11,16);const a=`name="${f.k}" ${f.req&&!(f.type==='password'&&row.id)&&!(f.type==='file'&&v)?'required':''}`;
    if(f.options||f.ref){const raw=f.ref?DB.get(f.ref).map(x=>[x.id,x[this.mods[f.ref].title1]]):(typeof f.options==='function'?f.options():f.options).map(x=>[x,x]);const o=v&&!f.ref&&!raw.some(([i])=>String(i)===String(v))?[...raw,[v,v]]:raw;return `<select ${a}><option value="">Select</option>${o.map(([i,t])=>`<option value="${e(i)}" ${String(v)===String(i)?'selected':''}>${e(t)}</option>`).join('')}</select>`}
    if(f.type==='textarea')return `<textarea ${a} rows="3">${e(v)}</textarea>`;
    if(f.type==='file')return `<input type="file" ${a} accept="${f.accept||''}">${v?`<small>Current: ${e(v.name)}</small>`:''}`;
    return `<input type="${f.type||'text'}" ${a} value="${f.type==='password'?'':e(v)}">`};
-  this.modal(`<form id="ff" class="${m.upperForm?'upper-lbl':''}"><h3>${row.id?'Edit':'Add'} ${m.one}</h3>${m.fields.map(f=>`<label>${f.label}${f.req?' *':''}${input(f)}</label>`).join('')}<button>Save</button></form>`);
+  const cls=[m.upperForm?'upper-lbl':'',m.twoColForm?'two-col-form':''].filter(Boolean).join(' ');
+  const fieldsHtml=m.fields.map(f=>`<label>${f.label}${f.req?' *':''}${input(f)}</label>`).join('');
+  this.modal(`<form id="ff" class="${cls}"><h3>${row.id?'Edit':'Add'} ${m.one}</h3>${m.twoColForm?`<div class="ff-grid2">${fieldsHtml}</div>`:fieldsHtml}<div class="prof-act"><button>Save</button><button type="button" class="alt" onclick="dlg.close()">Close</button></div></form>`,true);
   ff.onsubmit=async ev=>{ev.preventDefault();const r={...row,id:row.id||DB.id()};
    for(const f of m.fields){const el=ff.elements[f.k];
     if(f.type==='file'){const file=el.files[0];if(!file)continue;if(file.size>500000)return this.toast('File must be under 500 KB.',1);

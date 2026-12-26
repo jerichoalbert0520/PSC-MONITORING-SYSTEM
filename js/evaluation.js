@@ -76,6 +76,7 @@ const EvalFlow=(()=>{
       const se=evals.filter(x=>x.session===ses.id);
       const avg=se.length?(se.reduce((s,r)=>s+ +r.c6,0)/se.length).toFixed(2):null;
       const mine=u?se.find(x=>x.userId===u.id||(x.evaluator||'').trim().toLowerCase()===(u.name||'').trim().toLowerCase()):null;
+      const dur=typeof ParlFlow!=='undefined'&&ParlFlow.formatSessionDuration?ParlFlow.formatSessionDuration(ses):'';
       return `<div class="ev-ses-row">
         <div class="ev-ses-info">
           <div class="ended-sum-main">
@@ -85,9 +86,10 @@ const EvalFlow=(()=>{
             <span class="badge">${se.length} Evaluation${se.length===1?'':'s'}</span>
             ${avg?`<span class="badge Approved">Overall Avg: ${avg}/5</span>`:''}
           </div>
-          <div class="ended-sum-meta">${e(sesDateStr(ses))}${ses.venue?` &middot; ${e(ses.venue)}`:''}${ses.officer?` &middot; Presiding Officer: ${e(ses.officer)}`:''}${ses.actualEnd?` &middot; Ended: ${e(ses.actualEnd)}`:''}</div>
+          <div class="ended-sum-meta">${e(sesDateStr(ses))}${ses.venue?` &middot; ${e(ses.venue)}`:''}${ses.officer?` &middot; Presiding Officer: ${e(ses.officer)}`:''}${ses.actualEnd?` &middot; Ended: ${e(ses.actualEnd)}`:''}${dur?` &middot; Duration: <strong>${e(dur)}</strong>`:''}</div>
         </div>
         <div class="ev-ses-act">
+          <button type="button" class="alt" data-eval-min="${e(ses.id)}">View Minutes</button>
           ${se.length?`<button type="button" class="alt" data-eval-view="${e(ses.id)}">View (${se.length})</button>`:''}
           ${canEval?`${mine?'<span class="badge Approved">Evaluated</span>':''}<button type="button" class="${mine?'alt':'ev-btn'}" data-eval-ses="${e(ses.id)}">${mine?'Edit Evaluation':'Evaluate'}</button>`:''}
         </div>
@@ -116,6 +118,12 @@ const EvalFlow=(()=>{
 
   function bind(){
     document.getElementById('ev-ses-list')?.addEventListener('click',ev=>{
+      const mbtn=ev.target.closest('[data-eval-min]');
+      if(mbtn){
+        const ses=DB.get('sessions').find(x=>x.id===mbtn.dataset.evalMin);
+        if(ses)PSC.view('sessions',ses);
+        return;
+      }
       const vbtn=ev.target.closest('[data-eval-view]');
       if(vbtn){
         const ses=DB.get('sessions').find(x=>x.id===vbtn.dataset.evalView);
