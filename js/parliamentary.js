@@ -42,38 +42,200 @@ const ParlFlow=(()=>{
   }
 
   function checkQuorum(sessionId){
+    const ses=DB.get('sessions').find(s=>s.id===sessionId);
     const reps=activeReps();
     const att=DB.get('attendance').filter(a=>a.session===sessionId);
     const byRep=new Map(att.map(a=>[a.member,a.status]));
     const present=reps.filter(r=>{const st=byRep.get(r.id);return st==='Present'||st==='Late'}).length;
     const total=reps.length;
-    const required=total>0?Math.floor(total/2)+1:1;
+    const customReq=parseInt(ses?.requiredQuorum,10);
+    const required=customReq>0?customReq:(total>0?Math.floor(total/2)+1:1);
     const met=total>0&&present>=required;
     return {reps,byRep,present,total,required,met};
   }
 
+  function finalizeStartSession(sessionId,opts={}){
+    const all=DB.get('sessions');
+    const idx=all.findIndex(x=>x.id===sessionId);
+    if(idx<0)return false;
+    const fresh=all[idx];
+    const det=checkSessionDetails(fresh);
+    const q=checkQuorum(fresh.id);
+    if(!det.complete)return false;
+    const rule=String(opts.overrideRule||'').trim();
+    if(!q.met&&!rule)return false;
+    const now=new Date();
+    all[idx]={
+      ...fresh,
+      sessionStatus:'Ongoing',
+      actualStart:now.toLocaleString(),
+      actualStartIso:now.toISOString(),
+      quorumPresent:q.present,
+      quorumTotal:q.total,
+      quorumRequired:q.required,
+      quorumMet:q.met,
+      quorumRule:q.met?'':rule,
+      autoStarted:Boolean(opts.auto)
+    };
+    if(!DB.set('sessions',all))return false;
+    st().sessionId=fresh.id;
+    PSC.log(`${opts.auto?'Quorum met — automatically started':'Officially started'} session ${fresh.title} (${q.present}/${q.total} present${q.met?' — Quorum met':` — Rule override: ${rule}`})`);
+    return all[idx];
+  }
+
+  function enterSessionLobby(sessionId,leave=false){
+    const me=currentVoter();
+    const reps=activeReps();
+    const myRep=me?reps.find(r=>r.id===me.id||(r.name||'').trim().toLowerCase()===(me.name||'').trim().toLowerCase()):null;
+    if(!myRep){PSC.toast('Only active representatives can enter a session to record attendance.',1);return {ok:false}}
+    const ses=DB.get('sessions').find(s=>s.id===sessionId);
+    const curState=sessionState(ses);
+    if(!ses||curState==='Ended'){PSC.toast('This session has already ended.',1);return {ok:false}}
+    if(leave&&curState!=='Scheduled'){PSC.toast('Cannot leave attendance once session is Ongoing.',1);return {ok:false}}
+    const date=(ses.date||new Date().toISOString()).slice(0,10);
+    let att=DB.get('attendance').filter(a=>!(a.session===ses.id&&a.member===myRep.id));
+    if(!leave){
+      att.push({id:DB.id(),date,session:ses.id,member:myRep.id,status:'Present'});
+    }
+    if(!DB.set('attendance',att))return {ok:false};
+    if(leave){
+      PSC.log(`${myRep.name} left pre-session lobby for ${ses.title}`);
+      PSC.toast('You left the session lobby.');
+      return {ok:true,started:false};
+    }
+    PSC.log(`${myRep.name} entered session ${ses.title} (Attendance recorded: Present)`);
+    if(curState==='Ongoing'){
+      PSC.toast(`Attendance recorded as Present for "${ses.title}".`);
+      return {ok:true,started:false};
+    }
+    const det=checkSessionDetails(ses);
+    const q=checkQuorum(ses.id);
+    if(det.complete&&q.met){
+      const startedSes=finalizeStartSession(ses.id,{auto:true});
+      if(startedSes){
+        PSC.toast(`Attendance recorded! Quorum met (${q.present}/${q.required}) — Session "${ses.title}" has automatically started!`);
+        return {ok:true,started:true,session:startedSes};
+      }
+    }
+    if(!det.complete&&q.met){
+      PSC.toast(`Attendance recorded as Present (${q.present}/${q.required}). Waiting for Admin to complete session details.`);
+    }else{
+      PSC.toast(`Attendance recorded as Present for "${ses.title}" (${q.present}/${q.required} needed for quorum).`);
+    }
+    return {ok:true,started:false};
+  }
+
+  function renderPreVerificationBoard(){
+    const e=PSC.esc;
+    if(PSC.isAdmin())return '';
+    const scheduled=DB.get('sessions').filter(s=>sessionState(s)==='Scheduled');
+    if(!scheduled.length)return '';
+    const me=currentVoter();
+    const reps=activeReps();
+    const myRep=me?reps.find(r=>r.id===me.id||(r.name||'').trim().toLowerCase()===(me.name||'').trim().toLowerCase()):null;
+
+    const cards=scheduled.map(ses=>{
+      const det=checkSessionDetails(ses);
+      const q=checkQuorum(ses.id);
+      const mySt=myRep?q.byRep.get(myRep.id)||'':'';
+      const entered=mySt==='Present'||mySt==='Late';
+      const pct=q.total?Math.min(100,Math.round(q.present/q.required*100)):0;
+
+      return `<div class="pv-card">
+        <div class="pv-top">
+          <div>
+            <strong>#${e(ses.number||'-')} &mdash; ${e(ses.title||'Untitled Session')}</strong>
+            <div class="pf-muted">${e(ses.type||'Regular')} &middot; ${e(sessionDateText(ses))} &middot; ${e(ses.venue||'-')} &middot; Presiding Officer: <strong>${e(ses.officer||'-')}</strong> &middot; Secretary: <strong>${e(ses.secretary||'-')}</strong></div>
+          </div>
+          <div class="sm-badges">
+            <span class="badge">Scheduled</span>
+            <span class="badge ${det.complete?'Approved':'Rejected'}">${det.complete?'Details Complete':'Details Incomplete'}</span>
+            <span class="badge ${q.met?'Approved':'Special'}">${q.met?'Quorum Met':`Quorum: ${q.present}/${q.required}`}</span>
+          </div>
+        </div>
+
+        <div class="ss-q-cards">
+          <div class="ss-qc"><span>Active Members</span><b>${q.total}</b></div>
+          <div class="ss-qc ${q.met?'ok':'bad'}"><span>Members Present</span><b>${q.present}</b></div>
+          <div class="ss-qc"><span>Required Quorum</span><b>${q.total?q.required:'N/A'}</b></div>
+        </div>
+
+        <div class="pv-prog-wrap" aria-label="Quorum progress"><div class="pv-prog-fill" style="width:${pct}%"></div></div>
+        <div class="pf-muted pv-prog-txt">${q.met?(det.complete?'Quorum met! Starting session...':`Quorum met, but session details are missing: ${e(det.missing.join(', '))}.`):`${Math.max(0,q.required-q.present)} more present representative${q.required-q.present===1?'':'s'} needed — session will start automatically once quorum is reached.`}</div>
+
+        ${myRep?`<div class="my-ballot pv-my">
+          <div class="vote-rep">
+            <div class="my-ballot-lbl">Pre-Session Attendance Check-In</div>
+            <strong>${e(myRep.name)}</strong>${myRep.code?` <span class="vote-code">${e(myRep.code)}</span>`:''}
+            <div class="vote-meta">${e([myRep.position,myRep.office].filter(Boolean).join(' · ')||'Representative')} &middot; ${entered?`Status: <strong>${e(mySt)}</strong> (Entered)`:'Not entered yet'}</div>
+          </div>
+          <div class="vote-btns">
+            ${entered
+              ?`<span class="badge Approved">Entered ✓</span><button type="button" class="alt" data-pv-leave="${e(ses.id)}">Leave</button>`
+              :`<button type="button" class="pf-start-btn" data-pv-enter="${e(ses.id)}">Enter Session (Present)</button>`}
+          </div>
+        </div>`:`<div class="pf-alert pf-alert-warn">Only registered <strong>Active Representatives</strong> can enter a session for quorum verification.</div>`}
+
+        <div class="vote-list-hdr">Representatives Status (${q.present}/${q.total} Present)</div>
+        <div class="vote-list pv-rep-list">
+          ${q.reps.map(r=>{
+            const rst=q.byRep.get(r.id)||'';
+            const isPres=rst==='Present'||rst==='Late';
+            return `<div class="vote-row">
+              <div class="vote-rep">
+                <strong>${e(r.name)}</strong>${myRep&&r.id===myRep.id?' <span class="vote-code">You</span>':''}
+                <div class="vote-meta">${e([r.position,r.office].filter(Boolean).join(' · ')||'Representative')}</div>
+              </div>
+              <span class="badge ${isPres?'Approved':rst==='Absent'?'Rejected':''}">${e(rst||'Waiting')}</span>
+            </div>`;
+          }).join('')||'<p class="vote-empty">No active representatives found.</p>'}
+        </div>
+      </div>`;
+    }).join('');
+
+    return `<section class="pf-board pv-board" aria-label="Pre-Session Verification">
+      <div class="pf-head">
+        <div>
+          <h2>Pre-Session Verification &mdash; Enter Session (${scheduled.length})</h2>
+          <p class="pf-muted">Present representatives enter the session below. Once required quorum is met, the session starts automatically.</p>
+        </div>
+      </div>
+      <div class="pv-list" id="pv-list">${cards}</div>
+    </section>`;
+  }
+
+  function bindPreVerification(onDone){
+    document.getElementById('pv-list')?.addEventListener('click',ev=>{
+      const enterBtn=ev.target.closest('[data-pv-enter]');
+      if(enterBtn){
+        const res=enterSessionLobby(enterBtn.dataset.pvEnter,false);
+        if(res.ok){
+          if(res.started&&PSC.state.staffVote)PSC.state.staffVote.sessionId=res.session.id;
+          (onDone||PSC.render).call(PSC);
+        }
+        return;
+      }
+      const leaveBtn=ev.target.closest('[data-pv-leave]');
+      if(leaveBtn){
+        const res=enterSessionLobby(leaveBtn.dataset.pvLeave,true);
+        if(res.ok)(onDone||PSC.render).call(PSC);
+      }
+    });
+  }
+  let activeStartModalId='';
   function openStartSessionModal(session){
     if(!PSC.isAdmin())return PSC.toast('Only Administrators can start a session.',1);
+    activeStartModalId=session.id;
     const e=PSC.esc;
     let overrideChecked=false,overrideRule='';
 
-    const draw=()=>{
+    const draw=(refocusReq=false)=>{
       const fresh=DB.get('sessions').find(x=>x.id===session.id)||session;
       const det=checkSessionDetails(fresh);
       const q=checkQuorum(fresh.id);
       const canProceed=det.complete&&(q.met||(overrideChecked&&overrideRule.trim().length>0));
 
-      const attRows=q.reps.map(r=>{
-        const cur=q.byRep.get(r.id)||'';
-        return `<div class="ss-att-row">
-          <div><strong>${e(r.name)}</strong>${r.office?`<div class="pf-muted">${e(r.office)}</div>`:''}</div>
-          <div class="ss-att-btns" data-mid="${e(r.id)}">
-            ${['Present','Late','Absent','Excused'].map(opt=>`<button type="button" class="ss-st-btn ${opt.toLowerCase()}${cur===opt?' on':''}" data-st="${opt}">${opt}</button>`).join('')}
-          </div>
-        </div>`;
-      }).join('');
-
-      PSC.modal(`<div class="ss-modal">
+      PSC.modal(`<div class="ss-modal" data-ses-id="${e(fresh.id)}">
         <h3>Start Session &mdash; Pre-Session Verification</h3>
         <p class="pf-muted">Session #${e(fresh.number||'-')} &middot; ${e(fresh.title||'Untitled Session')}</p>
 
@@ -95,9 +257,12 @@ const ParlFlow=(()=>{
           <div class="ss-q-cards">
             <div class="ss-qc"><span>Active Members</span><b>${q.total}</b></div>
             <div class="ss-qc ${q.met?'ok':'bad'}"><span>Members Present</span><b>${q.present}</b></div>
-            <div class="ss-qc"><span>Required Quorum</span><b>${q.total?q.required:'N/A'}</b></div>
+            <div class="ss-qc ss-qc-edit">
+              <label for="ss-req-q">Required Quorum</label>
+              <input type="number" id="ss-req-q" class="ss-q-inp" min="1" value="${q.required}">
+            </div>
           </div>
-          ${q.reps.length?`<div class="ss-att-list" id="ss-att-list">${attRows}</div>`:'<div class="pf-alert pf-alert-warn">No active representatives found. Add representatives first under <strong>Representatives</strong>.</div>'}
+          <p class="pf-muted ss-hint">Representatives record their attendance by clicking <strong>Enter Session (Present)</strong> on the Staff page (or via QR scan). Once required quorum is met, the session starts automatically.</p>
         </div>
 
         ${!q.met?`<div class="pf-alert pf-alert-bad ss-q-warn">
@@ -106,7 +271,7 @@ const ParlFlow=(()=>{
             <label class="att-inline-chk"><input type="checkbox" id="ss-ovr-chk" ${overrideChecked?'checked':''}> Proceed under organization's adopted rules without full quorum</label>
             <input id="ss-ovr-rule" placeholder="Specify adopted rule / authority (e.g. Rule III, Sec. 4)..." value="${e(overrideRule)}" ${overrideChecked?'':'hidden'}>
           </div>
-        </div>`:`<div class="ss-ready-box">Quorum verified (<strong>${q.present}/${q.total}</strong> present). Ready for Presiding Officer <strong>${e(fresh.officer||'-')}</strong> to officially start the session.</div>`}
+        </div>`:`<div class="ss-ready-box">Quorum verified (<strong>${q.present}/${q.total}</strong> present; required: <strong>${q.required}</strong>). Ready for Presiding Officer <strong>${e(fresh.officer||'-')}</strong> to officially start the session.</div>`}
 
         <div class="prof-act">
           <button type="button" class="pf-start-btn" id="ss-confirm" ${canProceed?'':'disabled'}>Officially Start Session</button>
@@ -119,16 +284,24 @@ const ParlFlow=(()=>{
         PSC.form('sessions',fresh,()=>{PSC.render();openStartSessionModal(DB.get('sessions').find(x=>x.id===fresh.id)||fresh)});
       });
 
-      document.getElementById('ss-att-list')?.addEventListener('click',ev=>{
-        const btn=ev.target.closest('[data-st]');
-        if(!btn)return;
-        const mid=btn.parentNode.dataset.mid,status=btn.dataset.st;
-        const date=(fresh.date||new Date().toISOString()).slice(0,10);
-        let all=DB.get('attendance').filter(x=>!(x.session===fresh.id&&x.member===mid));
-        all.push({id:DB.id(),date,session:fresh.id,member:mid,status});
-        DB.set('attendance',all);
-        draw();
-      });
+      const reqInp=document.getElementById('ss-req-q');
+      if(reqInp){
+        if(refocusReq){reqInp.focus();try{const len=reqInp.value.length;reqInp.setSelectionRange(len,len)}catch{}}
+        reqInp.oninput=()=>{
+          const parsed=parseInt(reqInp.value,10);
+          if(!Number.isFinite(parsed)||parsed<1)return;
+          const all=DB.get('sessions').map(x=>x.id===fresh.id?{...x,requiredQuorum:parsed}:x);
+          DB.set('sessions',all);
+          draw(true);
+        };
+        reqInp.onchange=()=>{
+          const val=Math.max(1,parseInt(reqInp.value,10)||1);
+          const all=DB.get('sessions').map(x=>x.id===fresh.id?{...x,requiredQuorum:val}:x);
+          DB.set('sessions',all);
+          PSC.toast(`Required quorum set to ${val}.`);
+          draw(false);
+        };
+      }
 
       const chk=document.getElementById('ss-ovr-chk');
       const ruleInp=document.getElementById('ss-ovr-rule');
@@ -142,25 +315,7 @@ const ParlFlow=(()=>{
       document.getElementById('ss-confirm')?.addEventListener('click',()=>{
         if(!det.complete)return PSC.toast('Complete all required session details first.',1);
         if(!q.met&&!(overrideChecked&&overrideRule.trim()))return PSC.toast('Quorum is not met. Cite adopted organizational rules to override.',1);
-        const now=new Date();
-        const actualStart=now.toLocaleString();
-        const all=DB.get('sessions');
-        const idx=all.findIndex(x=>x.id===fresh.id);
-        if(idx<0)return;
-        all[idx]={
-          ...all[idx],
-          sessionStatus:'Ongoing',
-          actualStart,
-          actualStartIso:now.toISOString(),
-          quorumPresent:q.present,
-          quorumTotal:q.total,
-          quorumRequired:q.required,
-          quorumMet:q.met,
-          quorumRule:q.met?'':overrideRule.trim()
-        };
-        if(!DB.set('sessions',all))return;
-        st().sessionId=fresh.id;
-        PSC.log(`Officially started session ${fresh.title} (Presiding Officer: ${fresh.officer}; ${q.present}/${q.total} present${q.met?' — Quorum met':` — Rule override: ${overrideRule.trim()}`})`);
+        if(!finalizeStartSession(fresh.id,{overrideRule:q.met?'':overrideRule.trim(),auto:false}))return;
         dlg.close();
         PSC.toast(`Session "${fresh.title}" is now Ongoing.`);
         PSC.render();
@@ -225,16 +380,126 @@ const ParlFlow=(()=>{
     return DB.get('votes').filter(v=>v.session===sessionId&&(v.topic||'session')===topic&&normChoice(v.choice));
   }
 
+  const isItemLocked=item=>Boolean(item&&(item.resolutionId||item.finalized));
+  const thresholdLabel=t=>t==='two_thirds'?'Two-Thirds Majority (≥ 2/3)':'Simple Majority (>50%)';
+  const isItemVotingOpen=item=>{
+    if(!item||isItemLocked(item))return false;
+    if((item.maxStep||1)<5)return false;
+    return item.votingOpen===true||(item.votingOpen===undefined&&(item.maxStep||1)===5);
+  };
+  const getSeconders=item=>{
+    if(!item)return [];
+    if(Array.isArray(item.seconders)&&item.seconders.length)return item.seconders;
+    if(item.seconder)return [{id:item.seconder,name:voterName(item.seconder),note:item.secondNote||'',at:''}];
+    return [];
+  };
+  const isSecondOpen=item=>{
+    if(!item||isItemLocked(item)||item.secondFailed)return false;
+    if((item.maxStep||1)<3)return false;
+    return item.secondOpen===true||(item.secondOpen===undefined&&(item.maxStep||1)===3);
+  };
+  const isSamePerson=(voter,repId)=>{
+    if(!voter||!repId)return false;
+    if(voter.id===repId)return true;
+    const rn=(repName(repId)||'').trim().toLowerCase();
+    return Boolean(rn&&rn!=='(unknown)'&&(voter.name||'').trim().toLowerCase()===rn);
+  };
+  function checkSecondEligibility(session,item,voter){
+    if(!isStarted(session))return {ok:false,reason:'This session is not currently Ongoing.'};
+    if(!item||isItemLocked(item))return {ok:false,reason:'This motion has been finalized and locked.'};
+    if(!isSecondOpen(item))return {ok:false,reason:'Seconding is closed for this motion.'};
+    if(!voter)return {ok:false,reason:'Log in to second this motion.'};
+    const moverId=item.mover||item.proposer;
+    if(isSamePerson(voter,moverId))return {ok:false,isMover:true,reason:'You moved this motion. Another representative must second it before discussion can begin.'};
+    if(item.presentOnly!==false&&!isVoterPresent(session.id,voter)){
+      return {ok:false,presentBlocked:true,reason:'Present-only rule is active: only members marked Present or Late in this session can second this motion.'};
+    }
+    return {ok:true,reason:''};
+  }
+  function toggleSecond(itemId,note=''){
+    const me=currentVoter();
+    const item=allItems().find(x=>x.id===itemId);
+    if(!item)return false;
+    const session=DB.get('sessions').find(s=>s.id===item.sessionId);
+    const elig=checkSecondEligibility(session,item,me);
+    if(!elig.ok){PSC.toast(elig.reason,1);return false}
+    const list=[...getSeconders(item)];
+    const idx=list.findIndex(x=>x.id===me.id);
+    let added=false;
+    if(idx>=0){
+      list.splice(idx,1);
+    }else{
+      list.push({id:me.id,name:me.name,note:String(note||'').trim(),at:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})});
+      added=true;
+    }
+    const primary=list[0]||null;
+    saveItem({
+      ...item,
+      seconders:list,
+      seconder:primary?.id||'',
+      secondNote:primary?.note||'',
+      secondFailed:false
+    });
+    PSC.log(`${added?'Seconded':'Withdrew second on'} motion ${item.motionNo||item.title} by ${me.name}`);
+    PSC.toast(added?`You seconded Motion ${item.motionNo||item.title}!`:'Your second was withdrawn.');
+    return true;
+  }
+
+  function isVoterPresent(sessionId,voter){
+    if(!voter)return false;
+    const att=DB.get('attendance').filter(a=>a.session===sessionId&&(a.status==='Present'||a.status==='Late'));
+    if(att.some(a=>a.member===voter.id))return true;
+    const nm=(voter.name||'').trim().toLowerCase();
+    return att.some(a=>(PSC.name('representatives',a.member)||'').trim().toLowerCase()===nm);
+  }
+
+  function checkVotingEligibility(sessionId,topic,voter){
+    const ses=DB.get('sessions').find(x=>x.id===sessionId);
+    if(!isStarted(ses))return {ok:false,open:false,reason:'This session is not currently Ongoing.'};
+    let item=null;
+    if(topic&&topic.startsWith('item_')){
+      item=allItems().find(x=>x.id===topic.slice(5))||null;
+      if(!item)return {ok:false,open:false,reason:'Agenda item not found.'};
+      if(isItemLocked(item))return {ok:false,open:false,item,reason:'This motion has been finalized and locked.'};
+      if((item.maxStep||1)<5)return {ok:false,open:false,item,reason:`Voting is not open yet (currently at Step ${item.maxStep||1}: ${PARL_STEPS[(item.maxStep||1)-1]?.label||''}).`};
+      if(!isItemVotingOpen(item))return {ok:false,open:false,item,reason:'Voting is currently closed by the Presiding Officer.'};
+    }
+    const presentOnly=item?item.presentOnly!==false:false;
+    if(presentOnly&&voter&&!isVoterPresent(sessionId,voter)){
+      return {ok:false,open:true,item,presentBlocked:true,reason:'Present-only voting is active: only members marked Present or Late in this session can vote.'};
+    }
+    return {ok:true,open:true,item,reason:''};
+  }
+
   function summarizeVotes(sessionId,topic='session'){
     const vs=getVotes(sessionId,topic);
     const yes=vs.filter(v=>normChoice(v.choice)==='YES').length;
     const no=vs.filter(v=>normChoice(v.choice)==='NO').length;
     const cast=yes+no;
+    const item=topic&&topic.startsWith('item_')?allItems().find(x=>x.id===topic.slice(5)):null;
+    const threshold=item?.threshold==='two_thirds'?'two_thirds':'simple';
+    const needed=cast?(threshold==='two_thirds'?Math.ceil((cast*2)/3):Math.floor(cast/2)+1):1;
     const repNames=new Set(activeReps().map(r=>(r.name||'').trim().toLowerCase()));
     const extraUsers=DB.get('users').filter(u=>u.role!=='Administrator'&&!repNames.has((u.name||'').trim().toLowerCase())).length;
     const total=Math.max(cast,activeReps().length+extraUsers);
-    const outcome=cast===0?'No Votes Yet':yes>no?'Approved':no>yes?'Rejected':'Tie';
-    return {yes,no,cast,total,outcome,text:`YES: ${yes}, NO: ${no} (${cast} voted — ${outcome})`};
+    let outcome='No Votes Yet',tieBroken=false;
+    if(cast>0){
+      if(threshold==='two_thirds'){
+        outcome=yes*3>=cast*2?'Approved':'Rejected';
+      }else if(yes>no){
+        outcome='Approved';
+      }else if(no>yes){
+        outcome='Rejected';
+      }else if(item?.tieBreaker==='YES'){
+        outcome='Approved';tieBroken=true;
+      }else if(item?.tieBreaker==='NO'){
+        outcome='Rejected';tieBroken=true;
+      }else{
+        outcome='Tie';
+      }
+    }
+    const tbTxt=tieBroken?` (Tie broken by Chair: ${item.tieBreaker})`:'';
+    return {yes,no,cast,total,threshold,thresholdText:thresholdLabel(threshold),needed,outcome,tieBroken,text:`YES: ${yes}, NO: ${no} (${cast} voted — ${outcome}${tbTxt})`};
   }
 
   function syncSessionFields(sessionId){
@@ -248,7 +513,7 @@ const ParlFlow=(()=>{
       return;
     }
     const proposals=items.map((x,i)=>`${i+1}. ${x.title} (by ${repName(x.proposer)})`).join('\n');
-    const motions=items.filter(x=>x.motionText).map(x=>`${x.motionNo}: ${x.motionText} [Moved: ${repName(x.mover)}${x.seconder?`, Seconded: ${repName(x.seconder)}`:''}]`).join('\n');
+    const motions=items.filter(x=>x.motionText).map(x=>`${x.motionNo}: ${x.motionText} [Moved: ${repName(x.mover)}${x.seconder?`, Seconded: ${voterName(x.seconder)}`:''}]`).join('\n');
     const discussion=items.flatMap(x=>(x.comments||[]).map(c=>`[${x.title}] ${repName(c.member)} (${c.stance||'Comment'}): ${c.text}`)).join('\n');
     const votes=items.filter(x=>x.maxStep>=5).map(x=>`${x.title}: ${summarizeVotes(sessionId,'item_'+x.id).text}`).join('\n');
     const decisions=items.filter(x=>x.decision).map(x=>`${x.title}: ${x.decision}${x.resolutionNo?` (${x.resolutionNo})`:''}`).join('\n');
@@ -300,6 +565,8 @@ const ParlFlow=(()=>{
   function castVote(sessionId,topic,memberId,choice){
     const me=currentVoter();
     if(!me||memberId!==me.id){PSC.toast('You can only cast your own vote.',1);return false}
+    const elig=checkVotingEligibility(sessionId,topic,me);
+    if(!elig.ok){PSC.toast(elig.reason,1);return false}
     let all=DB.get('votes');
     const same=v=>v.session===sessionId&&(v.topic||'session')===topic&&v.member===me.id;
     const existing=all.find(same);
@@ -345,6 +612,7 @@ const ParlFlow=(()=>{
       const myVote=me?vs.find(v=>v.member===me.id):null;
       const myChoice=normChoice(myVote?.choice);
       const sum=summarizeVotes(session.id,topic);
+      const elig=checkVotingEligibility(session.id,topic,me);
 
       const castRows=vs.map(v=>{
         const ch=normChoice(v.choice);
@@ -369,16 +637,16 @@ const ParlFlow=(()=>{
           <div class="vt vt-no"><span>NO</span><b>${sum.no}</b></div>
           <div class="vt vt-pend"><span>Total Voted</span><b>${sum.cast}</b></div>
         </div>
-        ${me&&!PSC.isAdmin()?`<div class="my-ballot">
+        ${me&&!PSC.isAdmin()?(elig.ok?`<div class="my-ballot">
           <div class="vote-rep">
-            <div class="my-ballot-lbl">Your Ballot</div>
+            <div class="my-ballot-lbl">Your Ballot &middot; ${e(sum.thresholdText)}</div>
             <strong>${e(me.name)}</strong>${me.code?` <span class="vote-code">${e(me.code)}</span>`:''}
             <div class="vote-meta">${e(me.meta)}${myVote?.at?` · Voted ${e(myChoice)} (${e(myVote.at)})`:' · Not voted yet'}</div>
           </div>
           <div class="vote-btns" id="modal-my-vote">
             ${VOTE_CHOICES.map(c=>`<button type="button" class="v-opt v-${c.toLowerCase()}${myChoice===c?' on':''}" data-choice="${c}">${c}</button>`).join('')}
           </div>
-        </div>`:''}
+        </div>`:`<div class="pf-alert pf-alert-warn">${e(elig.reason)}</div>`):''}
         <div class="vote-list-hdr">Votes Cast (${vs.length})</div>
         <div class="vote-list">${castRows||'<p class="vote-empty">No votes cast yet.</p>'}</div>
       </div>`);
@@ -437,6 +705,7 @@ const ParlFlow=(()=>{
     if(step===2){
       const defaultMotion=item.motionText||`I move that the committee approve the proposal: "${item.title}".`;
       const defaultNo=item.motionNo||nextNumber('M',DB.get('motions'));
+      const curThresh=item.threshold==='two_thirds'?'two_thirds':'simple';
       return `<form id="pf-s2" class="pf-form">
         <div class="pf-step-hdr"><span class="pf-badge">Step 2 &middot; Motion</span><p>The representative formally proposes the idea as a motion for official action.</p></div>
         <div class="pf-summary-box"><strong>Proposal:</strong> ${e(item.title)} <span class="pf-muted">by ${e(repName(item.proposer))}</span>${item.proposalDetails?`<div class="pf-muted">${e(item.proposalDetails)}</div>`:''}</div>
@@ -450,6 +719,12 @@ const ParlFlow=(()=>{
             </select>
           </label>
         </div>
+        <label>Required Voting Threshold *
+          <select name="threshold" ${canEdit?'':'disabled'}>
+            <option value="simple" ${curThresh==='simple'?'selected':''}>Simple Majority (&gt; 50% YES votes)</option>
+            <option value="two_thirds" ${curThresh==='two_thirds'?'selected':''}>Two-Thirds Majority (&ge; 2/3 YES votes — Special / Emergency)</option>
+          </select>
+        </label>
         <label>Formal Motion Statement *
           <textarea name="motionText" rows="3" required ${canEdit?'':'disabled'}>${e(defaultMotion)}</textarea>
         </label>
@@ -460,33 +735,60 @@ const ParlFlow=(()=>{
     // STEP 3: SECOND
     if(step===3){
       const moverId=item.mover||item.proposer;
-      const eligibleSeconders=reps.filter(r=>r.id!==moverId);
-      return `<form id="pf-s3" class="pf-form">
-        <div class="pf-step-hdr"><span class="pf-badge">Step 3 &middot; Second</span><p>Another representative supports discussing the proposal so the motion can move to the floor.</p></div>
+      const secs=getSeconders(item);
+      const sOpen=isSecondOpen(item);
+      const presentOnly=item.presentOnly!==false;
+      const me=currentVoter();
+      const mySec=me?secs.find(x=>x.id===me.id):null;
+      const elig=checkSecondEligibility(session,item,me);
+      const hasSecond=secs.length>0;
+
+      return `<div class="pf-form">
+        <div class="pf-step-hdr">
+          <span class="pf-badge">Step 3 &middot; Second</span>
+          <span class="badge ${hasSecond?'Approved':'Special'}">${hasSecond?`Seconded (${secs.length})`:'Awaiting Second'}</span>
+          <span class="badge ${sOpen?'Approved':'Rejected'}">${sOpen?'Seconding Open':'Seconding Closed'}</span>
+          <p>At least one other representative (not the Mover) must second the motion from the <strong>Cast Vote</strong> page before discussion can begin.</p>
+        </div>
         <div class="pf-summary-box">
           <strong>Motion ${e(item.motionNo)}:</strong> ${e(item.motionText)}
           <div class="pf-muted">Moved by <strong>${e(repName(moverId))}</strong></div>
         </div>
-        ${item.secondFailed?`<div class="pf-alert pf-alert-bad">This motion was not seconded and did not advance to discussion. You may still select a seconder below to reopen it.</div>`:''}
-        ${eligibleSeconders.length?`
-          <div class="pf-grid2">
-            <label>Seconded By (Must be another representative) *
-              <select name="seconder" required ${canEdit?'':'disabled'}>
-                <option value="">Select supporting representative</option>
-                ${eligibleSeconders.map(r=>`<option value="${e(r.id)}" ${item.seconder===r.id?'selected':''}>${e(r.name)}${r.office?` (${e(r.office)})`:''}</option>`).join('')}
-              </select>
-            </label>
-            <label>Seconder Remarks (optional)
-              <input name="secondNote" ${canEdit?'':'disabled'} value="${e(item.secondNote||'')}" placeholder="e.g. I second the motion for discussion.">
-            </label>
+        ${item.secondFailed?`<div class="pf-alert pf-alert-bad">This motion was dropped for lack of a second.</div>`:''}
+        ${PSC.isAdmin()&&canEdit?`<div class="pf-vrules">
+          <div class="pf-vrules-left">
+            <button type="button" class="${sOpen?'del':'pf-start-btn'} att-xs" id="pf-toggle-sopen">${sOpen?'Close Seconding':'Reopen Seconding'}</button>
+            <span class="pf-muted">${hasSecond?`Primary Seconder: <strong>${e(voterName({member:secs[0].id,voterName:secs[0].name}))}</strong>`:'Waiting for a representative to click <strong>Second This Motion</strong> on their Staff page...'}</span>
           </div>
-          ${canEdit?`<div class="pf-actions">
-            <button type="button" class="alt" data-goto="2">&larr; Back</button>
-            <button>Second the Motion & Open Discussion &rarr;</button>
-            <button type="button" class="del" id="pf-no-second">No Second (Drop Motion)</button>
-          </div>`:''}
-        `:`<div class="pf-alert pf-alert-warn">At least <strong>two</strong> active representatives are required so another representative can second the motion. Add another representative under <a href="#representatives">Representatives</a>.</div>`}
-      </form>`;
+          <label class="att-inline-chk"><input type="checkbox" id="pf-sec-present" ${presentOnly?'checked':''}> Present/Late members only</label>
+        </div>`:''}
+        ${!PSC.isAdmin()&&me?(elig.ok?`<div class="my-ballot">
+          <div class="vote-rep">
+            <div class="my-ballot-lbl">Second the Motion</div>
+            <strong>${e(me.name)}</strong>
+            <div class="vote-meta">${mySec?`You seconded this motion${mySec.at?` at ${e(mySec.at)}`:''}`:'Support bringing this motion to the floor for discussion.'}</div>
+          </div>
+          <button type="button" class="${mySec?'alt':'pf-start-btn'}" id="pf-my-second">${mySec?'Withdraw Second':'Second This Motion'}</button>
+        </div>`:`<div class="pf-alert pf-alert-warn">${e(elig.reason)}</div>`):''}
+        <div class="vote-list-hdr">Seconders / Supporters (${secs.length})</div>
+        <div class="vote-list">
+          ${secs.map((sc,i)=>{
+            const info=voterInfo({member:sc.id,voterName:sc.name});
+            return `<div class="vote-row">
+              <div class="vote-rep">
+                <strong>${e(info.name)}</strong>${i===0?' <span class="badge Approved">Primary Seconder</span>':' <span class="vote-code">Supporter</span>'}
+                <div class="vote-meta">${e([info.position,info.office].filter(x=>x&&x!=='-').join(' · ')||'Member')}${sc.at?` · ${e(sc.at)}`:''}${sc.note?` — “${e(sc.note)}”`:''}</div>
+              </div>
+              <span class="badge Approved">Seconded ✓</span>
+            </div>`;
+          }).join('')||'<p class="vote-empty">No representative has seconded this motion yet. Representatives can click <strong>Second This Motion</strong> on the <strong>Cast Vote</strong> page.</p>'}
+        </div>
+        ${canEdit?`<div class="pf-actions">
+          <button type="button" class="alt" data-goto="2">&larr; Back</button>
+          <button type="button" id="pf-to-disc" ${hasSecond?'':'disabled'}>Proceed to Step 4: Discussion &rarr;</button>
+          <button type="button" class="del" id="pf-no-second">No Second (Drop Motion)</button>
+        </div>`:''}
+      </div>`;
     }
 
     // STEP 4: DISCUSSION
@@ -496,9 +798,9 @@ const ParlFlow=(()=>{
         <div class="pf-step-hdr"><span class="pf-badge">Step 4 &middot; Discussion</span><p>Members share their opinions, questions, and arguments on the seconded motion.</p></div>
         <div class="pf-summary-box">
           <strong>Motion ${e(item.motionNo)}:</strong> ${e(item.motionText)}
-          <div class="pf-muted">Moved by <strong>${e(repName(item.mover))}</strong> &middot; Seconded by <strong>${e(repName(item.seconder))}</strong></div>
+          <div class="pf-muted">Moved by <strong>${e(repName(item.mover))}</strong> &middot; Seconded by <strong>${e(voterName(item.seconder))}</strong></div>
         </div>
-        ${isStarted(session)?`<form id="pf-s4-add" class="pf-disc-add">
+        ${isStarted(session)&&!isItemLocked(item)?`<form id="pf-s4-add" class="pf-disc-add">
           <div class="pf-grid3">
             <label>Speaker (Representative) *
               <select name="member" required>
@@ -545,25 +847,45 @@ const ParlFlow=(()=>{
       const me=currentVoter();
       const myVote=me?vs.find(v=>v.member===me.id):null;
       const myChoice=normChoice(myVote?.choice);
-      const canSelfVote=!PSC.isAdmin()&&isStarted(session)&&Boolean(me);
+      const vOpen=isItemVotingOpen(item);
+      const presentOnly=item.presentOnly!==false;
+      const elig=checkVotingEligibility(session.id,topic,me);
+      const canSelfVote=!PSC.isAdmin()&&Boolean(me)&&elig.ok;
       const q=(st().voteFilter||'').trim().toLowerCase();
       const shownVotes=vs.filter(v=>!q||voterName(v).toLowerCase().includes(q));
       const yesPct=sum.cast?Math.round(sum.yes/sum.cast*100):0;
       const noPct=sum.cast?100-yesPct:0;
 
       return `<div class="pf-form">
-        <div class="pf-step-hdr"><span class="pf-badge">Step 5 &middot; Voting</span><p>${PSC.isAdmin()?'Live <strong>YES</strong> / <strong>NO</strong> votes cast by members. Finalize voting once members have cast their ballots.':'Cast your own <strong>YES</strong> or <strong>NO</strong> vote on the motion.'}</p></div>
+        <div class="pf-step-hdr">
+          <span class="pf-badge">Step 5 &middot; Voting</span>
+          <span class="badge ${vOpen?'Approved':'Rejected'}">${vOpen?'Voting Open':'Voting Closed'}</span>
+          <span class="badge Regular">${e(sum.thresholdText)}</span>
+          <p>${PSC.isAdmin()?'Control the voting window and monitor live <strong>YES</strong> / <strong>NO</strong> votes before finalizing.':'Cast your own <strong>YES</strong> or <strong>NO</strong> vote while voting is open.'}</p>
+        </div>
         <div class="pf-summary-box">
           <strong>Motion ${e(item.motionNo)}:</strong> ${e(item.motionText)}
-          <div class="pf-muted">Moved by <strong>${e(repName(item.mover))}</strong> &middot; Seconded by <strong>${e(repName(item.seconder))}</strong></div>
+          <div class="pf-muted">Moved by <strong>${e(repName(item.mover))}</strong> &middot; Seconded by <strong>${e(voterName(item.seconder))}</strong></div>
         </div>
+        ${PSC.isAdmin()&&canEdit?`<div class="pf-vrules">
+          <div class="pf-vrules-left">
+            <button type="button" class="${vOpen?'del':'pf-start-btn'} att-xs" id="pf-toggle-vopen">${vOpen?'Close Voting Window':'Open Voting Window'}</button>
+            <label class="pf-inline-sel"><span>Threshold:</span>
+              <select id="pf-v-thresh">
+                <option value="simple" ${sum.threshold==='simple'?'selected':''}>Simple Majority (&gt;50%)</option>
+                <option value="two_thirds" ${sum.threshold==='two_thirds'?'selected':''}>Two-Thirds (&ge; 2/3)</option>
+              </select>
+            </label>
+          </div>
+          <label class="att-inline-chk"><input type="checkbox" id="pf-present-only" ${presentOnly?'checked':''}> Present/Late members only</label>
+        </div>`:''}
         <div class="vote-tally vote-tally-3">
           <div class="vt vt-yes"><span>YES</span><b>${sum.yes}</b></div>
           <div class="vt vt-no"><span>NO</span><b>${sum.no}</b></div>
           <div class="vt vt-pend"><span>Total Voted</span><b>${sum.cast}</b></div>
         </div>
         ${sum.cast?`<div class="pf-bar-wrap" aria-label="Vote proportion"><div class="pf-bar-yes" style="width:${yesPct}%">${yesPct>12?`YES ${yesPct}%`:''}</div><div class="pf-bar-no" style="width:${noPct}%">${noPct>12?`NO ${noPct}%`:''}</div></div>`:''}
-        ${canSelfVote?`<div class="my-ballot">
+        ${!PSC.isAdmin()&&me?(canSelfVote?`<div class="my-ballot">
           <div class="vote-rep">
             <div class="my-ballot-lbl">Your Ballot</div>
             <strong>${e(me.name)}</strong>${me.code?` <span class="vote-code">${e(me.code)}</span>`:''}
@@ -572,10 +894,10 @@ const ParlFlow=(()=>{
           <div class="vote-btns" id="pf-my-vote">
             ${VOTE_CHOICES.map(c=>`<button type="button" class="v-opt v-${c.toLowerCase()}${myChoice===c?' on':''}" data-choice="${c}">${c}</button>`).join('')}
           </div>
-        </div>`:''}
+        </div>`:`<div class="pf-alert pf-alert-warn">${e(elig.reason)}</div>`):''}
         <div class="vote-tools">
           <input id="pf-vote-search" placeholder="Search voter by name..." value="${e(st().voteFilter||'')}">
-          ${PSC.isAdmin()&&vs.length?'<button type="button" class="alt" id="pf-vote-reset">Reset Votes</button>':''}
+          ${PSC.isAdmin()&&canEdit&&vs.length?'<button type="button" class="alt" id="pf-vote-reset">Reset Votes</button>':''}
         </div>
         <div class="vote-list" id="pf-vote-list">
           ${shownVotes.map(v=>{
@@ -587,11 +909,11 @@ const ParlFlow=(()=>{
               </div>
               <span class="badge ${ch==='YES'?'Approved':'Rejected'}">${e(ch)}</span>
             </div>`;
-          }).join('')||'<p class="vote-empty">No votes cast yet. Members can cast their votes from the Voting page.</p>'}
+          }).join('')||'<p class="vote-empty">No votes cast yet. Members can cast their votes from the Voting page while Voting is Open.</p>'}
         </div>
         ${canEdit?`<div class="pf-actions">
           <button type="button" class="alt" data-goto="4">&larr; Back to Discussion</button>
-          <button type="button" id="pf-to-decision" ${sum.cast?'':'disabled'}>Finalize Voting & Determine Decision &rarr;</button>
+          <button type="button" id="pf-to-decision" ${sum.cast?'':'disabled'}>Close Voting &amp; Determine Decision &rarr;</button>
         </div>`:''}
       </div>`;
     }
@@ -605,15 +927,31 @@ const ParlFlow=(()=>{
       const noVoters=vs.filter(v=>normChoice(v.choice)==='NO').map(v=>voterName(v));
       const isApproved=sum.outcome==='Approved';
       const isRejected=sum.outcome==='Rejected';
+      const isRawTie=sum.threshold==='simple'&&sum.cast>0&&sum.yes===sum.no;
       const isTie=sum.outcome==='Tie';
 
       return `<div class="pf-form">
-        <div class="pf-step-hdr"><span class="pf-badge">Step 6 &middot; Decision</span><p>The majority vote determines whether the motion is approved or rejected.</p></div>
-        <div class="pf-decision-banner ${isApproved?'dec-ok':isRejected?'dec-no':'dec-tie'}">
-          <div class="pf-dec-tag">${isApproved?'APPROVED BY MAJORITY':isRejected?'REJECTED BY MAJORITY':isTie?'TIE VOTE — NO MAJORITY':'NO VOTES RECORDED'}</div>
-          <h3>${e(item.title)}</h3>
-          <p><strong>YES: ${sum.yes}</strong> &nbsp;|&nbsp; <strong>NO: ${sum.no}</strong> &nbsp;(${sum.cast} total vote${sum.cast===1?'':'s'} cast)</p>
+        <div class="pf-step-hdr">
+          <span class="pf-badge">Step 6 &middot; Decision</span>
+          <span class="badge Regular">${e(sum.thresholdText)}</span>
+          <p>The vote threshold determines whether the motion is approved or rejected.</p>
         </div>
+        <div class="pf-decision-banner ${isApproved?'dec-ok':isRejected?'dec-no':'dec-tie'}">
+          <div class="pf-dec-tag">${isApproved?(sum.tieBroken?'APPROVED — TIE BROKEN BY PRESIDING OFFICER':sum.threshold==='two_thirds'?'APPROVED BY TWO-THIRDS MAJORITY':'APPROVED BY MAJORITY'):isRejected?(sum.tieBroken?'REJECTED — TIE BROKEN BY PRESIDING OFFICER':sum.threshold==='two_thirds'?'REJECTED — TWO-THIRDS NOT REACHED':'REJECTED BY MAJORITY'):isTie?'TIE VOTE — PRESIDING OFFICER TIE-BREAKER REQUIRED':'NO VOTES RECORDED'}</div>
+          <h3>${e(item.title)}</h3>
+          <p><strong>YES: ${sum.yes}</strong> &nbsp;|&nbsp; <strong>NO: ${sum.no}</strong> &nbsp;(${sum.cast} total vote${sum.cast===1?'':'s'} &middot; Needed: ${sum.needed} YES)</p>
+        </div>
+        ${isRawTie?`<div class="pf-tie-box">
+          <div>
+            <strong>Presiding Officer Tie-Breaker</strong>
+            <div class="pf-muted">${item.tieBreaker?`Presiding Officer <strong>${e(item.tieBreakerBy||session.officer||'Chair')}</strong> cast the deciding <strong>${e(item.tieBreaker)}</strong> vote${item.tieBreakerAt?` (${e(item.tieBreakerAt)})`:''}.`:`Votes are tied (${sum.yes}–${sum.no}). Presiding Officer <strong>${e(session.officer||'Chair')}</strong> may cast the deciding vote.`}</div>
+          </div>
+          ${PSC.isAdmin()&&canEdit?`<div class="pf-tie-btns">
+            <button type="button" class="v-opt v-yes${item.tieBreaker==='YES'?' on':''}" data-tb="YES">Break Tie: YES</button>
+            <button type="button" class="v-opt v-no${item.tieBreaker==='NO'?' on':''}" data-tb="NO">Break Tie: NO</button>
+            ${item.tieBreaker?'<button type="button" class="alt att-xs" data-tb="">Clear</button>':''}
+          </div>`:''}
+        </div>`:''}
         <div class="pf-grid2">
           <div class="pf-voter-box ok"><h4>Voted YES (${yesVoters.length})</h4>${yesVoters.length?`<ul>${yesVoters.map(n=>`<li>${e(n)}</li>`).join('')}</ul>`:'<p class="pf-muted">None</p>'}</div>
           <div class="pf-voter-box no"><h4>Voted NO (${noVoters.length})</h4>${noVoters.length?`<ul>${noVoters.map(n=>`<li>${e(n)}</li>`).join('')}</ul>`:'<p class="pf-muted">None</p>'}</div>
@@ -623,8 +961,8 @@ const ParlFlow=(()=>{
         </label>
         ${canEdit?`<div class="pf-actions">
           <button type="button" class="alt" data-goto="5">&larr; Back to Voting</button>
-          ${isApproved?'<button type="button" id="pf-to-res">Confirm Approval & Record Official Resolution &rarr;</button>':''}
-          ${isRejected||isTie?'<button type="button" class="alt" id="pf-save-rejected">Record Decision as Not Passed</button>':''}
+          ${isApproved?'<button type="button" id="pf-to-res">Confirm Approval &amp; Record Official Resolution &rarr;</button>':''}
+          ${isRejected||isTie?'<button type="button" class="alt" id="pf-save-rejected">Finalize Decision as Not Passed</button>':''}
         </div>`:''}
       </div>`;
     }
@@ -658,7 +996,7 @@ const ParlFlow=(()=>{
 
       const defaultResNo=nextNumber('RES',DB.get('resolutions'));
       const defaultDate=(session.date||new Date().toISOString()).slice(0,10);
-      const defaultDesc=`WHEREAS, ${repName(item.proposer)} proposed "${item.title}";\nWHEREAS, Motion ${item.motionNo} was formally moved by ${repName(item.mover)} and seconded by ${repName(item.seconder)};\nWHEREAS, after deliberation, the motion was approved by majority vote (${sum.text});\nNOW THEREFORE, BE IT RESOLVED that: ${item.motionText}`;
+      const defaultDesc=`WHEREAS, ${repName(item.proposer)} proposed "${item.title}";\nWHEREAS, Motion ${item.motionNo} was formally moved by ${repName(item.mover)} and seconded by ${voterName(item.seconder)};\nWHEREAS, after deliberation, the motion was approved by majority vote (${sum.text});\nNOW THEREFORE, BE IT RESOLVED that: ${item.motionText}`;
 
       return `<form id="pf-s7" class="pf-form">
         <div class="pf-step-hdr"><span class="pf-badge">Step 7 &middot; Resolution</span><p>Record the approved decision as an official resolution in the <strong>Resolutions Passed</strong> registry.</p></div>
@@ -710,17 +1048,31 @@ const ParlFlow=(()=>{
     const session=sessions.find(x=>x.id===s.sessionId);
     const state=sessionState(session);
     const started=state==='Ongoing';
-    const canEdit=started&&canParticipate();
+    const canManage=started&&canParticipate();
     const items=allItems().filter(x=>x.sessionId===session.id);
     if(s.itemId&&s.itemId!=='__new__'&&!items.some(x=>x.id===s.itemId))s.itemId='';
     if(!s.itemId&&items.length)s.itemId=items[items.length-1].id;
     const item=s.itemId==='__new__'?null:items.find(x=>x.id===s.itemId)||null;
+    const locked=isItemLocked(item);
+    const canEdit=canManage&&!locked;
     const maxStep=item?Math.max(1,item.maxStep||1):1;
     const activeStep=s.viewStep&&s.viewStep<=maxStep?s.viewStep:maxStep;
     s.viewStep=activeStep;
     const reps=activeReps();
     const stateBadgeClass=state==='Ongoing'?'Approved':state==='Ended'?'Rejected':'';
     const liveQ=started?checkQuorum(session.id):null;
+
+    const agendaChips=items.map((x,i)=>{
+      const isCur=item&&x.id===item.id;
+      const xLock=isItemLocked(x);
+      const xOpen=isItemVotingOpen(x);
+      const tag=x.resolutionNo?{cls:'Approved',txt:x.resolutionNo}:x.decision==='Approved'?{cls:'Approved',txt:'Passed'}:x.decision==='Rejected'||x.secondFailed?{cls:'Rejected',txt:'Rejected'}:xOpen?{cls:'Special',txt:'Voting Open'}:{cls:'',txt:`Step ${x.maxStep||1}/7`};
+      return `<button type="button" class="pf-chip${isCur?' on':''}" data-item-chip="${e(x.id)}">
+        <span class="pf-chip-idx">${i+1}.</span>
+        <span class="pf-chip-ttl">${e(x.title)}</span>
+        <span class="badge ${tag.cls}">${xLock?'🔒 ':''}${e(tag.txt)}</span>
+      </button>`;
+    }).join('');
 
     return `<section class="pf-board" aria-label="Parliamentary Procedure Workflow">
       <div class="pf-head">
@@ -737,10 +1089,10 @@ const ParlFlow=(()=>{
           <label>Proposal / Agenda Item
             <select id="pf-item-sel">
               ${items.length?items.map(x=>`<option value="${e(x.id)}" ${item&&x.id===item.id?'selected':''}>${e(x.title)} (Step ${x.maxStep||1}/7)</option>`).join(''):'<option value="__new__">New Proposal</option>'}
-              ${items.length&&canEdit?`<option value="__new__" ${!item?'selected':''}>+ Start New Proposal...</option>`:''}
+              ${items.length&&canManage?`<option value="__new__" ${!item?'selected':''}>+ Start New Proposal...</option>`:''}
             </select>
           </label>
-          ${canEdit?'<button type="button" id="pf-new-btn">+ New Proposal</button>':''}
+          ${canManage?'<button type="button" id="pf-new-btn">+ New Proposal</button>':''}
         </div>
       </div>
 
@@ -763,10 +1115,18 @@ const ParlFlow=(()=>{
         ?`This session has <strong>Ended</strong>${session.actualEnd?` (${e(session.actualEnd)})`:''}.${isAdmin?' Click <strong>Start Session</strong> in the Actions column below to reopen it.':' Proceedings are read-only until an Administrator reopens it.'}`
         :`This session is currently <strong>Scheduled</strong> and has not been started yet.${isAdmin?' Click <strong>Start Session</strong> in the Actions column below to verify session details and quorum.':' Only an <strong>Administrator</strong> can start a session.'}`}</div>`}
 
+      ${items.length?`<div class="pf-agenda-bar" id="pf-agenda-bar" aria-label="Session Agenda Items">
+        <span class="pf-ag-lbl">Agenda (${items.length}):</span>
+        ${agendaChips}
+        ${canManage?`<button type="button" class="pf-chip pf-chip-add${!item?' on':''}" data-item-chip="__new__">+ New Proposal</button>`:''}
+      </div>`:''}
+
+      ${locked?`<div class="pf-lock-bar">🔒 <strong>Finalized Official Record:</strong> Steps 1&ndash;6 are locked read-only to preserve audit integrity${item.resolutionNo?` for <strong>${e(item.resolutionNo)}</strong>`:''}.</div>`:''}
+
       <ol class="pf-stepper" id="pf-stepper">
         ${PARL_STEPS.map(stInfo=>{
           const unlocked=stInfo.n<=maxStep;
-          const done=item&&(stInfo.n<maxStep||(stInfo.n===7&&item.resolutionId));
+          const done=item&&(stInfo.n<maxStep||(stInfo.n===7&&(item.resolutionId||item.finalized)));
           const cur=stInfo.n===activeStep;
           return `<li><button type="button" class="pf-step${cur?' on':''}${done?' done':''}" data-step="${stInfo.n}" ${unlocked?'':'disabled'} title="${e(stInfo.desc)}">
             <span class="pf-num">${done?'✓':stInfo.n}</span>
@@ -787,8 +1147,15 @@ const ParlFlow=(()=>{
     const items=allItems().filter(x=>x.sessionId===session.id);
     const item=s.itemId==='__new__'?null:items.find(x=>x.id===s.itemId)||null;
     const started=isStarted(session);
+    const locked=isItemLocked(item);
 
     document.getElementById('sip-end-btn')?.addEventListener('click',()=>{if(confirm('End this ongoing session?'))setSessionState(session.id,'Ended')});
+    document.getElementById('pf-agenda-bar')?.addEventListener('click',ev=>{
+      const chip=ev.target.closest('[data-item-chip]');
+      if(!chip)return;
+      const id=chip.dataset.itemChip;
+      s.itemId=id;s.viewStep=id==='__new__'?1:0;PSC.render();
+    });
     document.getElementById('pf-session-sel')?.addEventListener('change',ev=>{
       s.sessionId=ev.target.value;s.itemId='';s.viewStep=0;PSC.render();
     });
@@ -815,10 +1182,11 @@ const ParlFlow=(()=>{
     const f1=document.getElementById('pf-s1');
     if(f1)f1.onsubmit=ev=>{
       ev.preventDefault();
+      if(locked)return PSC.toast('This item is finalized and locked.',1);
       const proposer=f1.proposer.value,title=f1.title.value.trim(),proposalDetails=f1.proposalDetails.value.trim();
       if(!proposer||!title)return PSC.toast('Representative and Proposal Title are required.',1);
       const next=item?{...item,proposer,title,proposalDetails,maxStep:Math.max(item.maxStep||1,2)}:{
-        id:DB.id(),sessionId:session.id,proposer,title,proposalDetails,comments:[],maxStep:2,createdAt:new Date().toLocaleString()
+        id:DB.id(),sessionId:session.id,proposer,title,proposalDetails,threshold:session.type==='Emergency'?'two_thirds':'simple',presentOnly:checkQuorum(session.id).present>0&&!session.quorumRule,votingOpen:false,comments:[],maxStep:2,createdAt:new Date().toLocaleString()
       };
       saveItem(next);
       s.itemId=next.id;s.viewStep=2;
@@ -831,35 +1199,51 @@ const ParlFlow=(()=>{
     const f2=document.getElementById('pf-s2');
     if(f2&&item)f2.onsubmit=ev=>{
       ev.preventDefault();
+      if(locked)return PSC.toast('This item is finalized and locked.',1);
       const motionNo=f2.motionNo.value.trim(),mover=f2.mover.value,motionText=f2.motionText.value.trim();
+      const threshold=f2.threshold?.value==='two_thirds'?'two_thirds':'simple';
       if(!motionNo||!mover||!motionText)return PSC.toast('Motion Number, Mover, and Statement are required.',1);
       const dup=DB.get('motions').some(m=>m.number===motionNo&&m.id!==item.motionId);
       if(dup)return PSC.toast('Motion number already exists.',1);
-      const next={...item,motionNo,mover,motionText,seconder:item.seconder===mover?'':item.seconder,maxStep:Math.max(item.maxStep||2,3)};
+      const next={...item,motionNo,mover,motionText,threshold,secondOpen:true,seconders:getSeconders(item).filter(sc=>!isSamePerson({id:sc.id,name:sc.name},mover)),seconder:item.seconder===mover?'':item.seconder,maxStep:Math.max(item.maxStep||2,3)};
       saveItem(next);
       s.viewStep=3;
       PSC.log(`Formally proposed motion ${motionNo} by ${repName(mover)}`);
-      PSC.toast('Motion recorded. Proceed to Step 3: Second.');
+      PSC.toast('Motion recorded. Now open for a representative to second on Second the Motion!');
       PSC.render();
     };
 
-    // Step 3 submit / no second
-    const f3=document.getElementById('pf-s3');
-    if(f3&&item)f3.onsubmit=ev=>{
-      ev.preventDefault();
-      const seconder=f3.seconder.value,secondNote=f3.secondNote.value.trim();
-      if(!seconder)return PSC.toast('Select another representative to second the motion.',1);
-      if(seconder===(item.mover||item.proposer))return PSC.toast('A representative cannot second their own motion.',1);
-      const next={...item,seconder,secondNote,secondFailed:false,maxStep:Math.max(item.maxStep||3,4)};
-      saveItem(next);
+    // Step 3 live second controls
+    document.getElementById('pf-toggle-sopen')?.addEventListener('click',()=>{
+      if(!item||locked||!PSC.isAdmin())return;
+      const nextOpen=!isSecondOpen(item);
+      saveItem({...item,secondOpen:nextOpen});
+      PSC.toast(nextOpen?'Seconding is now OPEN.':'Seconding is now CLOSED.');
+      PSC.render();
+    });
+    document.getElementById('pf-sec-present')?.addEventListener('change',ev=>{
+      if(!item||locked||!PSC.isAdmin())return;
+      saveItem({...item,presentOnly:ev.target.checked});
+      PSC.toast(ev.target.checked?'Present/Late-only rule enabled.':'All logged-in members may second/vote.');
+      PSC.render();
+    });
+    document.getElementById('pf-my-second')?.addEventListener('click',()=>{
+      if(!item)return;
+      if(toggleSecond(item.id,''))PSC.render();
+    });
+    document.getElementById('pf-to-disc')?.addEventListener('click',()=>{
+      if(!item||locked)return;
+      const secs=getSeconders(item);
+      if(!secs.length)return PSC.toast('At least one representative (other than the mover) must second the motion first.',1);
+      saveItem({...item,secondOpen:false,seconder:secs[0].id,secondNote:secs[0].note||'',secondFailed:false,maxStep:Math.max(item.maxStep||3,4)});
       s.viewStep=4;
-      PSC.log(`Motion ${item.motionNo} seconded by ${repName(seconder)}`);
+      PSC.log(`Motion ${item.motionNo} seconded by ${secs[0].name}; discussion opened`);
       PSC.toast('Motion seconded! Discussion is now open.');
       PSC.render();
-    };
+    });
     document.getElementById('pf-no-second')?.addEventListener('click',()=>{
-      if(!item||!confirm('Mark this motion as not seconded (dropped)?'))return;
-      const next={...item,seconder:'',secondFailed:true,decision:'Rejected',decisionNote:'Motion failed for lack of a second.'};
+      if(!item||locked||!confirm('Mark this motion as not seconded (dropped)?'))return;
+      const next={...item,seconder:'',seconders:[],secondOpen:false,secondFailed:true,votingOpen:false,finalized:true,decision:'Rejected',decisionNote:'Motion failed for lack of a second.'};
       saveItem(next);
       PSC.log(`Motion ${item.motionNo} dropped (no second)`);
       PSC.toast('Motion marked as not seconded.',1);
@@ -870,7 +1254,7 @@ const ParlFlow=(()=>{
     const f4=document.getElementById('pf-s4-add');
     if(f4&&item)f4.onsubmit=ev=>{
       ev.preventDefault();
-      if(!started)return PSC.toast('Discussion is closed until an Administrator starts this session.',1);
+      if(!started||locked)return PSC.toast('Discussion is closed.',1);
       const member=f4.member.value,stance=f4.stance.value,text=f4.text.value.trim();
       if(!member||!text)return PSC.toast('Select a speaker and enter their opinion.',1);
       const comments=[...(item.comments||[]),{id:DB.id(),member,stance,text,at:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}];
@@ -880,20 +1264,42 @@ const ParlFlow=(()=>{
       PSC.render();
     };
     document.querySelectorAll('[data-del-c]').forEach(btn=>btn.onclick=()=>{
-      if(!item)return;
+      if(!item||locked)return;
       saveItem({...item,comments:(item.comments||[]).filter(c=>c.id!==btn.dataset.delC)});
       PSC.toast('Comment removed.');
       PSC.render();
     });
     document.getElementById('pf-to-vote')?.addEventListener('click',()=>{
-      if(!item)return;
-      saveItem({...item,maxStep:Math.max(item.maxStep||4,5)});
+      if(!item||locked)return;
+      saveItem({...item,votingOpen:true,maxStep:Math.max(item.maxStep||4,5)});
       s.viewStep=5;
-      PSC.toast('Discussion closed. Voting is now open!');
+      PSC.log(`Opened voting window for ${item.motionNo}`);
+      PSC.toast('Discussion closed. Voting is now OPEN!');
       PSC.render();
     });
 
     // Step 5 voting
+    document.getElementById('pf-toggle-vopen')?.addEventListener('click',()=>{
+      if(!item||locked||!PSC.isAdmin())return;
+      const nextOpen=!isItemVotingOpen(item);
+      saveItem({...item,votingOpen:nextOpen});
+      PSC.log(`${nextOpen?'Opened':'Closed'} voting window for ${item.motionNo}`);
+      PSC.toast(nextOpen?'Voting window is now OPEN.':'Voting window is now CLOSED.');
+      PSC.render();
+    });
+    document.getElementById('pf-v-thresh')?.addEventListener('change',ev=>{
+      if(!item||locked||!PSC.isAdmin())return;
+      const threshold=ev.target.value==='two_thirds'?'two_thirds':'simple';
+      saveItem({...item,threshold,tieBreaker:threshold==='two_thirds'?'':item.tieBreaker});
+      PSC.toast(`Voting threshold set to ${thresholdLabel(threshold)}.`);
+      PSC.render();
+    });
+    document.getElementById('pf-present-only')?.addEventListener('change',ev=>{
+      if(!item||locked||!PSC.isAdmin())return;
+      saveItem({...item,presentOnly:ev.target.checked});
+      PSC.toast(ev.target.checked?'Present/Late-only voting enabled.':'All logged-in members may vote.');
+      PSC.render();
+    });
     const vsrch=document.getElementById('pf-vote-search');
     if(vsrch)vsrch.oninput=()=>{
       s.voteFilter=vsrch.value;
@@ -903,17 +1309,16 @@ const ParlFlow=(()=>{
       if(ni){ni.focus();ni.setSelectionRange(pos,pos)}
     };
     document.getElementById('pf-vote-reset')?.addEventListener('click',()=>{
-      if(!item||!confirm('Reset all YES/NO votes for this motion?'))return;
+      if(!item||locked||!confirm('Reset all YES/NO votes for this motion?'))return;
       const topic='item_'+item.id;
       DB.set('votes',DB.get('votes').filter(v=>!(v.session===session.id&&(v.topic||'session')===topic)));
-      syncMotionRecord(item);syncSessionFields(session.id);
+      saveItem({...item,tieBreaker:'',tieBreakerBy:'',tieBreakerAt:''});
       PSC.toast('Votes reset.');PSC.render();
     });
     document.getElementById('pf-my-vote')?.addEventListener('click',ev=>{
       const btn=ev.target.closest('[data-choice]');
       const me=currentVoter();
       if(!btn||!item||!me)return;
-      if(!started)return PSC.toast('Voting is closed until an Administrator starts this session.',1);
       const topic='item_'+item.id;
       const choice=btn.dataset.choice;
       const cur=normChoice(getVotes(session.id,topic).find(v=>v.member===me.id)?.choice);
@@ -924,33 +1329,44 @@ const ParlFlow=(()=>{
       }
     });
     document.getElementById('pf-to-decision')?.addEventListener('click',()=>{
-      if(!item)return;
+      if(!item||locked)return;
       const sum=summarizeVotes(session.id,'item_'+item.id);
       if(!sum.cast)return PSC.toast('At least one representative must vote first.',1);
-      saveItem({...item,decision:sum.outcome,maxStep:Math.max(item.maxStep||5,6)});
+      saveItem({...item,votingOpen:false,decision:sum.outcome,maxStep:Math.max(item.maxStep||5,6)});
       s.viewStep=6;
       PSC.log(`Voting closed on ${item.motionNo}: ${sum.text}`);
-      PSC.toast(`Decision determined: ${sum.outcome}.`);
+      PSC.toast(`Voting closed. Decision: ${sum.outcome}.`);
       PSC.render();
     });
 
-    // Step 6 decision
+    // Step 6 decision & tie-breaker
+    document.querySelectorAll('[data-tb]').forEach(btn=>btn.onclick=()=>{
+      if(!item||locked||!PSC.isAdmin())return;
+      const tb=btn.dataset.tb;
+      const next={...item,tieBreaker:tb,tieBreakerBy:tb?(session.officer||PSC.user.name):'',tieBreakerAt:tb?new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''};
+      saveItem(next);
+      const sum=summarizeVotes(session.id,'item_'+item.id);
+      saveItem({...next,decision:sum.outcome});
+      PSC.log(tb?`Presiding Officer broke tie on ${item.motionNo} with ${tb}`:`Cleared tie-breaker on ${item.motionNo}`);
+      PSC.toast(tb?`Tie broken by Presiding Officer: ${tb} (${sum.outcome}).`:'Tie-breaker cleared.');
+      PSC.render();
+    });
     document.getElementById('pf-to-res')?.addEventListener('click',()=>{
-      if(!item)return;
+      if(!item||locked)return;
       const decisionNote=document.getElementById('pf-dec-note')?.value.trim()||'';
-      saveItem({...item,decision:'Approved',decisionNote,maxStep:7});
+      saveItem({...item,votingOpen:false,decision:'Approved',decisionNote,maxStep:7});
       s.viewStep=7;
-      PSC.toast('Approved by majority. Proceed to Step 7: Resolution.');
+      PSC.toast('Approved. Proceed to Step 7: Resolution.');
       PSC.render();
     });
     document.getElementById('pf-save-rejected')?.addEventListener('click',()=>{
-      if(!item)return;
+      if(!item||locked)return;
       const sum=summarizeVotes(session.id,'item_'+item.id);
       const decisionNote=document.getElementById('pf-dec-note')?.value.trim()||'';
-      saveItem({...item,decision:sum.outcome,decisionNote,maxStep:7});
+      saveItem({...item,votingOpen:false,finalized:true,decision:sum.outcome,decisionNote,maxStep:7});
       s.viewStep=7;
-      PSC.log(`Decision recorded for ${item.motionNo}: ${sum.outcome}`);
-      PSC.toast(`Decision recorded as ${sum.outcome}.`);
+      PSC.log(`Finalized decision for ${item.motionNo}: ${sum.outcome}`);
+      PSC.toast(`Decision finalized and locked as ${sum.outcome}.`);
       PSC.render();
     });
 
@@ -958,6 +1374,7 @@ const ParlFlow=(()=>{
     const f7=document.getElementById('pf-s7');
     if(f7&&item)f7.onsubmit=ev=>{
       ev.preventDefault();
+      if(locked)return PSC.toast('Resolution already officially recorded.',1);
       const number=f7.number.value.trim(),title=f7.title.value.trim(),date=f7.date.value,author=f7.author.value.trim(),status=f7.status.value,description=f7.description.value.trim(),remarks=f7.remarks.value.trim();
       if(!number||!title||!date||!author)return PSC.toast('Please fill all required resolution fields.',1);
       const resList=DB.get('resolutions');
@@ -965,9 +1382,9 @@ const ParlFlow=(()=>{
       const resRec={id:DB.id(),number,title,date,description,author,session:session.id,status,remarks};
       resList.push(resRec);
       if(!DB.set('resolutions',resList))return;
-      saveItem({...item,decision:'Approved',resolutionId:resRec.id,resolutionNo:number,maxStep:7});
+      saveItem({...item,votingOpen:false,finalized:true,decision:'Approved',resolutionId:resRec.id,resolutionNo:number,maxStep:7});
       PSC.log(`Recorded official resolution ${number}: ${title}`);
-      PSC.toast(`Resolution ${number} officially recorded!`);
+      PSC.toast(`Resolution ${number} officially recorded and locked!`);
       PSC.render();
     };
   }
@@ -979,7 +1396,7 @@ const ParlFlow=(()=>{
     if(items.length){
       blocks.push(`<h3>Parliamentary Proceedings (${items.length})</h3>${items.map(x=>{
         const sum=summarizeVotes(session.id,'item_'+x.id);
-        return `<div class="vote-det-row"><span><strong>${e(x.title)}</strong><br><small>Proposed by ${e(repName(x.proposer))}${x.seconder?` · Seconded by ${e(repName(x.seconder))}`:''} · Step ${x.maxStep||1}/7${sum.cast?` · ${e(sum.text)}`:''}</small></span><span class="badge ${x.decision==='Approved'?'Approved':x.decision==='Rejected'?'Rejected':''}">${e(x.resolutionNo||x.decision||`Step ${x.maxStep||1}`)}</span></div>`;
+        return `<div class="vote-det-row"><span><strong>${e(x.title)}</strong><br><small>Proposed by ${e(repName(x.proposer))}${x.seconder?` · Seconded by ${e(voterName(x.seconder))}`:''} · Step ${x.maxStep||1}/7${sum.cast?` · ${e(sum.text)}`:''}</small></span><span class="badge ${x.decision==='Approved'?'Approved':x.decision==='Rejected'?'Rejected':''}">${e(x.resolutionNo||x.decision||`Step ${x.maxStep||1}`)}</span></div>`;
       }).join('')}`);
     }
     const genVotes=getVotes(session.id,'session');
@@ -1003,7 +1420,9 @@ const ParlFlow=(()=>{
         const items=allItems().filter(x=>x.sessionId===ses.id);
         return `<div class="sv-closed-card"><div><strong>#${e(ses.number)} &mdash; ${e(ses.title)}</strong> <span class="badge Ended">Ended</span><div class="pf-muted">${e((ses.date||'').replace('T',' '))} &middot; ${e(ses.venue)}</div></div>${items.length?items.map(x=>{const sm=summarizeVotes(ses.id,'item_'+x.id);return `<div class="sv-closed-item"><span>${e(x.title)}</span><span class="badge ${x.decision==='Approved'?'Approved':x.decision==='Rejected'?'Rejected':''}">${e(sm.text)}</span></div>`}).join(''):`<div class="sv-closed-item"><span>General Session</span><span class="badge">${e(summarizeVotes(ses.id,'session').text)}</span></div>`}</div>`;
       }).join('')}</div>`:'';
-      main.innerHTML=`<h1>Voting</h1><section class="pf-board"><div class="pf-empty"><h3>No Active Voting Session</h3><p>Voting is currently closed. Once an <strong>Administrator</strong> starts a session in the Parliamentary System, it will appear here so you can cast your <strong>YES</strong> or <strong>NO</strong> vote.</p></div>${closedHtml}</section>`;
+      main.innerHTML=`<h1>Voting</h1>${renderPreVerificationBoard()}${renderSecondBoard()}<section class="pf-board"><div class="pf-empty"><h3>No Active Voting Session</h3><p>Voting is currently closed. Once enough representatives enter a Scheduled session to meet quorum (or an <strong>Administrator</strong> starts a session), it will start automatically and appear here.</p></div>${closedHtml}</section>`;
+      bindPreVerification(renderVotingPage);
+      bindSecondBoard(renderVotingPage);
       return;
     }
 
@@ -1014,21 +1433,30 @@ const ParlFlow=(()=>{
     const topics=[
       ...items.map(x=>({
         id:'item_'+x.id,
-        label:`${x.motionNo?x.motionNo+': ':''}${x.title}`,
+        open:isItemVotingOpen(x),
+        label:`${x.motionNo?x.motionNo+': ':''}${x.title}${isItemVotingOpen(x)?' (Voting Open)':''}`,
         title:x.title,
         statement:x.motionText||x.proposalDetails||x.title,
         meta:[x.mover?`Moved by ${repName(x.mover)}`:'',x.seconder?`Seconded by ${repName(x.seconder)}`:''].filter(Boolean).join(' · ')
       })),
       ...extraMotions.map(m=>({
         id:m.id,
+        open:true,
         label:`Motion ${m.number}: ${m.description.slice(0,60)}`,
         title:`Motion ${m.number}`,
         statement:m.description,
         meta:[m.mover?`Moved by ${repName(m.mover)}`:'',m.seconder?`Seconded by ${repName(m.seconder)}`:''].filter(Boolean).join(' · ')
-      })),
-      {id:'session',label:`General Session Vote (${session.title})`,title:session.title,statement:`General assembly vote for Session #${session.number}: ${session.title}`,meta:session.officer?`Presiding Officer: ${session.officer}`:''}
+      }))
     ];
-    if(!vs.topic||!topics.some(t=>t.id===vs.topic))vs.topic=topics[0].id;
+    if(!topics.length){
+      topics.push({id:'session',open:true,label:`General Session Vote (${session.title})`,title:session.title,statement:`General assembly vote for Session #${session.number}: ${session.title}`,meta:session.officer?`Presiding Officer: ${session.officer}`:''});
+    }
+    const openTopic=topics.find(t=>t.open);
+    if(!vs.topic||!topics.some(t=>t.id===vs.topic)){
+      vs.topic=(openTopic||topics[topics.length-1]).id;
+    }else if(openTopic&&!topics.find(t=>t.id===vs.topic)?.open&&!vs._manualTopic){
+      vs.topic=openTopic.id;
+    }
     const activeTopic=topics.find(t=>t.id===vs.topic);
 
     const votes=getVotes(session.id,activeTopic.id);
@@ -1037,6 +1465,7 @@ const ParlFlow=(()=>{
     const myVote=me?votes.find(v=>v.member===me.id):null;
     const myChoice=normChoice(myVote?.choice);
     const sum=summarizeVotes(session.id,activeTopic.id);
+    const elig=checkVotingEligibility(session.id,activeTopic.id,me);
     const yesPct=sum.cast?Math.round(sum.yes/sum.cast*100):0;
     const noPct=sum.cast?100-yesPct:0;
     const scope=vs.scope==='all'?'all':'topic';
@@ -1053,7 +1482,12 @@ const ParlFlow=(()=>{
       return [info.name,info.position,info.office,topicLabelById(v.topic||'session')].some(x=>String(x||'').toLowerCase().includes(searchQ));
     });
 
+    const myRep=me?activeReps().find(r=>r.id===me.id||(r.name||'').trim().toLowerCase()===(me.name||'').trim().toLowerCase()):null;
+    const amPresentInSes=myRep?isVoterPresent(session.id,myRep):false;
+
     main.innerHTML=`<h1>Voting</h1>
+      ${renderPreVerificationBoard()}
+      ${renderSecondBoard()}
       <section class="pf-board" aria-label="Cast Your Vote">
         <div class="pf-head">
           <div>
@@ -1070,7 +1504,21 @@ const ParlFlow=(()=>{
           </div>
         </div>
 
+        ${myRep&&!PSC.isAdmin()&&!amPresentInSes?`<div class="my-ballot pv-join-bar">
+          <div class="vote-rep">
+            <div class="my-ballot-lbl">Session Attendance</div>
+            <strong>${e(myRep.name)}</strong>
+            <div class="vote-meta">Enter this ongoing session to record your attendance as <strong>Present</strong> and unlock participation.</div>
+          </div>
+          <button type="button" class="pf-start-btn" id="sv-join-ongoing">Enter Session (Present)</button>
+        </div>`:''}
+
         <div class="pf-summary-box">
+          <div class="sv-topic-badges">
+            <span class="badge ${elig.open?'Approved':'Rejected'}">${elig.open?'Voting Open':'Voting Closed'}</span>
+            <span class="badge Regular">${e(sum.thresholdText)}</span>
+            ${elig.item?.presentOnly!==false&&activeTopic.id.startsWith('item_')?'<span class="badge">Present/Late Members Only</span>':''}
+          </div>
           <strong>${e(activeTopic.title)}:</strong> ${e(activeTopic.statement)}
           ${activeTopic.meta?`<div class="pf-muted">${e(activeTopic.meta)}</div>`:''}
         </div>
@@ -1083,16 +1531,16 @@ const ParlFlow=(()=>{
 
         ${sum.cast?`<div class="pf-bar-wrap" aria-label="Vote proportion"><div class="pf-bar-yes" style="width:${yesPct}%">${yesPct>12?`YES ${yesPct}%`:''}</div><div class="pf-bar-no" style="width:${noPct}%">${noPct>12?`NO ${noPct}%`:''}</div></div>`:''}
 
-        ${me&&!PSC.isAdmin()?`<div class="my-ballot">
+        ${me&&!PSC.isAdmin()?(elig.ok?`<div class="my-ballot">
           <div class="vote-rep">
-            <div class="my-ballot-lbl">Cast Your Vote</div>
+            <div class="my-ballot-lbl">Cast Your Vote &middot; ${e(sum.thresholdText)}</div>
             <strong>${e(me.name)}</strong>${me.code?` <span class="vote-code">${e(me.code)}</span>`:''}
             <div class="vote-meta">${e(me.meta)}${myVote?.at?` · You voted <strong>${e(myChoice)}</strong> (${e(myVote.at)})`:' · You have not voted yet'}</div>
           </div>
           <div class="vote-btns" id="sv-my-vote">
             ${VOTE_CHOICES.map(c=>`<button type="button" class="v-opt v-${c.toLowerCase()}${myChoice===c?' on':''}" data-choice="${c}">${c}</button>`).join('')}
           </div>
-        </div>`:''}
+        </div>`:`<div class="pf-alert pf-alert-warn">${e(elig.reason)}</div>`):''}
 
         <div class="sv-cast-hdr">
           <div class="vote-list-hdr">Voters Who Cast a Vote (${baseList.length})</div>
@@ -1140,8 +1588,14 @@ const ParlFlow=(()=>{
         </div>
       </section>`;
 
-    document.getElementById('sv-ses')?.addEventListener('change',ev=>{vs.sessionId=ev.target.value;vs.topic='';renderVotingPage()});
-    document.getElementById('sv-topic')?.addEventListener('change',ev=>{vs.topic=ev.target.value;renderVotingPage()});
+    bindPreVerification(renderVotingPage);
+    bindSecondBoard(renderVotingPage);
+    document.getElementById('sv-join-ongoing')?.addEventListener('click',()=>{
+      const res=enterSessionLobby(session.id,false);
+      if(res.ok)renderVotingPage();
+    });
+    document.getElementById('sv-ses')?.addEventListener('change',ev=>{vs.sessionId=ev.target.value;vs.topic='';vs._manualTopic=false;renderVotingPage()});
+    document.getElementById('sv-topic')?.addEventListener('change',ev=>{vs.topic=ev.target.value;vs._manualTopic=true;renderVotingPage()});
     document.getElementById('sv-scope')?.addEventListener('click',ev=>{const b=ev.target.closest('[data-scope]');if(!b)return;vs.scope=b.dataset.scope;renderVotingPage()});
     document.getElementById('sv-choice-f')?.addEventListener('click',ev=>{const b=ev.target.closest('[data-cf]');if(!b)return;vs.choice=b.dataset.cf;renderVotingPage()});
     const srch=document.getElementById('sv-search');
@@ -1164,16 +1618,113 @@ const ParlFlow=(()=>{
     });
   }
 
+  function renderSecondBoard(){
+    const e=PSC.esc,me=currentVoter(),isAdm=PSC.isAdmin();
+    const ongoing=DB.get('sessions').filter(s=>isStarted(s));
+    const sesMap=new Map(ongoing.map(s=>[s.id,s]));
+    const awaiting=allItems().filter(x=>sesMap.has(x.sessionId)&&isSecondOpen(x));
+
+    if(!ongoing.length){
+      return `<section class="pf-board sm-board" aria-label="Motions Awaiting a Second">
+        <div class="pf-head"><div><h2>Motions Awaiting a Second</h2><p class="pf-muted">When an Administrator proposes a motion in an Ongoing session, representatives can second it here before discussion begins.</p></div></div>
+        <div class="pf-empty">No session is currently Ongoing. Motions awaiting a second will appear here automatically.</div>
+      </section>`;
+    }
+
+    if(!awaiting.length){
+      return `<section class="pf-board sm-board" aria-label="Motions Awaiting a Second">
+        <div class="pf-head"><div><h2>Motions Awaiting a Second (0)</h2><p class="pf-muted">Active Ongoing Session: <strong>${ongoing.map(s=>`#${e(s.number)} ${e(s.title)}`).join(', ')}</strong></p></div></div>
+        <div class="pf-empty">No motions are currently awaiting a second. Once a motion reaches Step 3 in the Parliamentary System, it will appear here immediately.</div>
+      </section>`;
+    }
+
+    const cards=awaiting.map(item=>{
+      const ses=sesMap.get(item.sessionId);
+      const secs=getSeconders(item);
+      const moverId=item.mover||item.proposer;
+      const mySec=me?secs.find(x=>x.id===me.id):null;
+      const elig=checkSecondEligibility(ses,item,me);
+      return `<div class="sm-card" data-sm-item="${e(item.id)}">
+        <div class="sm-card-top">
+          <div>
+            <strong>Motion ${e(item.motionNo||'-')} &mdash; ${e(item.title)}</strong>
+            <div class="pf-muted">Session #${e(ses.number)}: ${e(ses.title)} &middot; Moved by <strong>${e(repName(moverId))}</strong></div>
+          </div>
+          <div class="sm-badges">
+            <span class="badge ${secs.length?'Approved':'Special'}">${secs.length?`Seconded (${secs.length})`:'Needs a Second'}</span>
+            <span class="badge Regular">${e(thresholdLabel(item.threshold))}</span>
+          </div>
+        </div>
+        <div class="pf-summary-box">${e(item.motionText)}</div>
+        ${!isAdm&&me?(elig.ok?`<div class="my-ballot sm-my">
+          <div class="vote-rep">
+            <div class="my-ballot-lbl">${mySec?'You Seconded This Motion':'Second This Motion'}</div>
+            <strong>${e(me.name)}</strong>${me.code?` <span class="vote-code">${e(me.code)}</span>`:''}
+            <div class="vote-meta">${mySec?`Recorded${mySec.at?` at ${e(mySec.at)}`:''}${mySec.note?` — “${e(mySec.note)}”`:''}`:'Click to support bringing this motion to the floor for discussion.'}</div>
+            ${!mySec?`<input class="sm-note-inp" data-sm-note="${e(item.id)}" placeholder="Optional remark (e.g. I second the motion for discussion.)">`:''}
+          </div>
+          <div class="vote-btns">
+            <button type="button" class="${mySec?'alt':'pf-start-btn'}" data-do-second="${e(item.id)}">${mySec?'Withdraw Second':'Second This Motion'}</button>
+          </div>
+        </div>`:`<div class="pf-alert pf-alert-warn">${e(elig.reason)}</div>`):''}
+        <div class="vote-list-hdr">Seconders / Supporters (${secs.length})</div>
+        <div class="vote-list">
+          ${secs.map((sc,i)=>{
+            const info=voterInfo({member:sc.id,voterName:sc.name});
+            return `<div class="vote-row">
+              <div class="vote-rep">
+                <strong>${e(info.name)}</strong>${sc.id===me?.id?' <span class="vote-code">You</span>':''}${i===0?' <span class="badge Approved">Primary Seconder</span>':' <span class="vote-code">Supporter</span>'}
+                <div class="vote-meta">${e([info.position,info.office].filter(x=>x&&x!=='-').join(' · ')||'Member')}${sc.at?` · ${e(sc.at)}`:''}${sc.note?` — “${e(sc.note)}”`:''}</div>
+              </div>
+              <span class="badge Approved">Seconded ✓</span>
+            </div>`;
+          }).join('')||'<p class="vote-empty">No one has seconded this motion yet.</p>'}
+        </div>
+      </div>`;
+    }).join('');
+
+    return `<section class="pf-board sm-board" aria-label="Motions Awaiting a Second">
+      <div class="pf-head">
+        <div>
+          <h2>Motions Awaiting a Second (${awaiting.length})</h2>
+          <p class="pf-muted">At least one representative (other than the Mover) must second a motion before Step 4 (Discussion) can begin</p>
+        </div>
+      </div>
+      <div class="sm-list" id="sm-list">${cards}</div>
+    </section>`;
+  }
+
+  function bindSecondBoard(onDone){
+    document.getElementById('sm-list')?.addEventListener('click',ev=>{
+      const btn=ev.target.closest('[data-do-second]');
+      if(!btn)return;
+      const id=btn.dataset.doSecond;
+      const note=document.querySelector(`[data-sm-note="${id}"]`)?.value||'';
+      if(toggleSecond(id,note))(onDone||PSC.render).call(PSC);
+    });
+  }
+
   if(typeof window!=='undefined'&&window.addEventListener){
     window.addEventListener('storage',ev=>{
-      if(ev.key==='psc_votes'||ev.key==='psc_sessions'||ev.key==='psc_proceedings'){
+      if(['psc_votes','psc_sessions','psc_proceedings','psc_attendance','psc_motions'].includes(ev.key)){
         const k=(location.hash.slice(1).split('?')[0])||'dashboard';
         if(k==='voting')renderVotingPage();
+        else if(k==='sessions'){
+          const dlgEl=document.getElementById('dlg');
+          const ssBox=dlgEl?.open?dlgEl.querySelector('.ss-modal'):null;
+          if(ssBox){
+            const sid=ssBox.dataset.sesId||activeStartModalId;
+            const freshSes=DB.get('sessions').find(x=>x.id===sid);
+            if(!freshSes||sessionState(freshSes)==='Ongoing'){dlgEl.close();PSC.render()}
+            else openStartSessionModal(freshSes);
+          }else if(!dlgEl?.open)PSC.render();
+        }
+        else if((k==='motions'||k==='attendance')&&!document.getElementById('dlg')?.open)PSC.render();
       }
     });
   }
 
-  return { renderBoard, bind, openVoteModal, renderDetails, renderVotingPage, sessionState, setSessionState, openStartSessionModal, checkSessionDetails, checkQuorum };
+  return { renderBoard, bind, openVoteModal, renderDetails, renderVotingPage, renderSecondBoard, bindSecondBoard, renderPreVerificationBoard, bindPreVerification, enterSessionLobby, sessionState, setSessionState, openStartSessionModal, checkSessionDetails, checkQuorum, checkVotingEligibility, checkSecondEligibility, toggleSecond, getSeconders, summarizeVotes, isItemLocked, isItemVotingOpen, isSecondOpen };
 })();
 
 PSC.voting=()=>ParlFlow.renderVotingPage();

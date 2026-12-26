@@ -8,7 +8,7 @@ const PSC={mods:{},user:null,state:{},
  log(t){DB.set('activity',[{t,by:this.user.name,at:new Date().toLocaleString()},...DB.get('activity')].slice(0,30))},
  name(ref,id){const r=DB.get(ref).find(x=>x.id===id);return r?r[this.mods[ref].title1]:id?'(removed)':''},
  text(f,r){if(f.k==='date'&&f.type==='date')return String(r[f.k]??'').slice(0,10);if(f.k==='startTime'&&!r[f.k]&&String(r.date||'').includes('T'))return String(r.date).slice(11,16);return f.ref?this.name(f.ref,r[f.k]):f.type==='file'?(r[f.k]?.name||''):String(r[f.k]??'').replace('T',' ')},
- modal(html,noClose){dlg.innerHTML=html+(noClose?'':'<p><button type="button" class="alt" onclick="dlg.close()">Close</button></p>');if(!dlg.open)dlg.showModal()},
+ modal(html,noClose){dlg.classList.toggle('dlg-wide',html.includes('res-det-modal'));dlg.innerHTML=html+(noClose?'':'<p><button type="button" class="alt" onclick="dlg.close()">Close</button></p>');if(!dlg.open)dlg.showModal()},
  form(k,row={},done){if(!(row.id?this.canModify(k):this.canEdit(k)))return this.toast('Only Administrators can perform this action.',1);const m=this.mods[k],e=this.esc;
   const input=f=>{let v=row[f.k]??f.def??'';if(f.type==='date'&&v)v=String(v).slice(0,10);if(f.k==='startTime'&&!v&&String(row.date||'').includes('T'))v=String(row.date).slice(11,16);const a=`name="${f.k}" ${f.req&&!(f.type==='password'&&row.id)&&!(f.type==='file'&&v)?'required':''}`;
    if(f.options||f.ref){const raw=f.ref?DB.get(f.ref).map(x=>[x.id,x[this.mods[f.ref].title1]]):(typeof f.options==='function'?f.options():f.options).map(x=>[x,x]);const o=v&&!f.ref&&!raw.some(([i])=>String(i)===String(v))?[...raw,[v,v]]:raw;return `<select ${a}><option value="">Select</option>${o.map(([i,t])=>`<option value="${e(i)}" ${String(v)===String(i)?'selected':''}>${e(t)}</option>`).join('')}</select>`}
@@ -69,9 +69,10 @@ const PSC={mods:{},user:null,state:{},
    usr:ic('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>')
   };
   const l=(k,i,t)=>`<a href="#${k}">${i}<span>${t}</span></a>`;
-  const parlMenu=this.isAdmin()?`<details open><summary>${I.ses}<span>Parliamentary System</span></summary><div class="nav-sub">${l('sessions',I.ses,'Sessions')}${l('scan-qr',I.qr,'Scan QR')}</div></details>`:(this.user.role!=='Staff'?l('sessions',I.ses,'Parliamentary System'):'');
-  const voteMenu=`<details open><summary>${I.vote}<span>Voting</span></summary><div class="nav-sub">${l('voting',I.vote,this.isAdmin()?'Voting Results':'Cast Vote')}${l('motions',I.mot,'Second the Motion')}</div></details>`;
-  nav.innerHTML=l('dashboard',I.dash,'Dashboard')+l('resolutions',I.res,'Resolutions Passed')+`<details open><summary>${I.off}<span>PSC Members Office</span></summary><div class="nav-sub">${l('representatives',I.rep,'Representatives')}${l('contacts',I.con,'Contact Details')}</div></details>`+l('attendance',I.att,'Attendance Tracker')+parlMenu+voteMenu+l('evaluations',I.ev,'Meeting Evaluation')+(this.user.role==='Administrator'?l('users',I.usr,'Users'):'');
+  const parlMenu=this.isAdmin()
+   ?`<details open><summary>${I.ses}<span>Parliamentary System</span></summary><div class="nav-sub">${l('sessions',I.ses,'Sessions')}${l('scan-qr',I.qr,'Scan QR')}${l('voting',I.vote,'Voting Results')}${l('motions',I.mot,'Second the Motion')}</div></details>`
+   :(this.user.role!=='Staff'?l('sessions',I.ses,'Parliamentary System'):'')+`<details open><summary>${I.vote}<span>Voting</span></summary><div class="nav-sub">${l('voting',I.vote,'Cast Vote')}${l('motions',I.mot,'Second the Motion')}</div></details>`;
+  nav.innerHTML=l('dashboard',I.dash,'Dashboard')+l('resolutions',I.res,'Resolutions Passed')+`<details open><summary>${I.off}<span>PSC Members Office</span></summary><div class="nav-sub">${l('representatives',I.rep,'Representatives')}${l('contacts',I.con,'Contact Details')}</div></details>`+l('attendance',I.att,'Attendance Tracker')+parlMenu+l('evaluations',I.ev,'Meeting Evaluation')+(this.user.role==='Administrator'?l('users',I.usr,'Users'):'');
   const findMyRep=()=>{
    const reps=DB.get('representatives'),u=this.user;
    return reps.find(r=>(u.repId&&r.id===u.repId)||(r.userId&&r.userId===u.id)||(r.name||'').trim().toLowerCase()===(u.name||'').trim().toLowerCase())||null;

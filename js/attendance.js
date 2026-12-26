@@ -407,6 +407,40 @@ const AttBoard=(()=>{
       PSC.render();
     });
 
+    const endedSearch=document.getElementById('ended-search');
+    if(endedSearch)endedSearch.oninput=()=>{
+      s.endedQ=endedSearch.value;
+      s.endedPage=1;
+      const pos=endedSearch.selectionStart;
+      PSC.render();
+      const ni=document.getElementById('ended-search');
+      if(ni){ni.focus();try{ni.setSelectionRange(pos,pos)}catch{}}
+    };
+    document.getElementById('ended-status')?.addEventListener('change',ev=>{
+      s.endedStatus=ev.target.value;
+      s.endedPage=1;
+      PSC.render();
+    });
+    document.getElementById('ended-date')?.addEventListener('change',ev=>{
+      s.endedDate=ev.target.value;
+      s.endedPage=1;
+      PSC.render();
+    });
+    document.getElementById('ended-clear')?.addEventListener('click',()=>{
+      s.endedQ='';s.endedStatus='';s.endedDate='';s.endedPage=1;
+      PSC.render();
+    });
+    document.getElementById('ended-csv')?.addEventListener('click',()=>{
+      const cell=v=>'"'+(/^[=+\-@]/.test(String(v||''))?"'":'')+String(v??'').replace(/"/g,'""')+'"';
+      const rows=s._endedExport||[];
+      const header=['Session Number','Session Title','Date','Representative','Position','Office','Attendance','Participation'];
+      const lines=[header.map(cell).join(','),...rows.map(r=>r.map(cell).join(','))].join('\r\n');
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(new Blob(['\ufeff'+lines],{type:'text/csv'}));
+      a.download='ended-sessions-attendance.csv';
+      a.click();
+    });
+
     // Handle direct QR code scan navigation (#attendance?qr=1&office=...&year=...&q=...)
     const qIdx=location.hash.indexOf('?');
     if(qIdx!==-1){
@@ -744,20 +778,13 @@ const AttBoard=(()=>{
     const repById=new Map(allReps.map(r=>[r.id,r]));
     const sesDateStr=s=>{const d=(s?.date||'').slice(0,10),t=s?.startTime||((s?.date||'').includes('T')?s.date.slice(11,16):'');return [d,t].filter(Boolean).join(' ')};
 
-    if(!ended.length){
-      return `<section class="ended-ses-box" aria-label="Ended Sessions">
-        <div class="ended-ses-hdr"><h3>Ended Sessions &amp; Participating Representatives (0)</h3></div>
-        <p class="att-muted ended-empty">No ended sessions yet. Once an Administrator ends a parliamentary session, the session record and participating representatives will appear here.</p>
-      </section>`;
-    }
+    const s=st();
+    const qText=String(s.endedQ||'').trim().toLowerCase();
+    const stFilter=String(s.endedStatus||'');
+    const dtFilter=String(s.endedDate||'');
+    const hasFilter=Boolean(qText||stFilter||dtFilter);
 
-    const s=st(),perPage=1,totalPages=ended.length||1;
-    const page=Math.min(Math.max(1,s.endedPage||1),totalPages);
-    s.endedPage=page;
-    const startIdx=(page-1)*perPage;
-    const pageItems=ended.slice(startIdx,startIdx+perPage);
-
-    const cards=pageItems.map((ses,idx)=>{
+    const buildParticipants=ses=>{
       const sesAtt=allAtt.filter(a=>a.session===ses.id);
       const sesVotes=allVotes.filter(v=>v.session===ses.id);
       const sesProcs=allProcs.filter(p=>p.sessionId===ses.id);
@@ -797,10 +824,77 @@ const AttBoard=(()=>{
         if(pr.proposer)ensure(pr.proposer)?.roles.add('Proposed');
         if(pr.mover)ensure(pr.mover)?.roles.add('Moved');
         if(pr.seconder)ensure(pr.seconder)?.roles.add('Seconded');
+        for(const sc of (pr.seconders||[]))if(sc.id)ensure(sc.id,sc.name)?.roles.add('Seconded');
         for(const c of (pr.comments||[]))if(c.member)ensure(c.member)?.roles.add('Discussed');
       }
 
       const participants=[...partMap.values()].sort((a,b)=>a.name.localeCompare(b.name));
+      return {ses,sesAtt,participants};
+    };
+
+    const filtered=ended.map(buildParticipants).reduce((acc,entry)=>{
+      const {ses,sesAtt,participants}=entry;
+      if(dtFilter&&(ses.date||'').slice(0,10)!==dtFilter)return acc;
+      const sesMatch=!qText||[ses.number,ses.title,ses.type,ses.venue,ses.officer,ses.secretary,sesDateStr(ses)]
+        .some(x=>String(x||'').toLowerCase().includes(qText));
+      const matchPart=p=>{
+        if(stFilter&&p.status!==stFilter)return false;
+        if(qText&&!sesMatch){
+          return [p.name,p.code,p.position,p.office,p.status||'Recorded via Activity',...p.roles]
+            .some(x=>String(x||'').toLowerCase().includes(qText));
+        }
+        return true;
+      };
+      const shown=participants.filter(matchPart);
+      if(stFilter&&!shown.length)return acc;
+      if(qText&&!sesMatch&&!shown.length)return acc;
+      acc.push({ses,sesAtt,participants:shown,totalParticipants:participants.length});
+      return acc;
+    },[]);
+
+    s._endedExport=filtered.flatMap(({ses,participants})=>
+      participants.length
+        ?participants.map(p=>[ses.number||'',ses.title||'',(ses.date||'').slice(0,10),p.name,p.position,p.office,p.status||'Recorded via Activity',[...p.roles].join('; ')])
+        :[[ses.number||'',ses.title||'',(ses.date||'').slice(0,10),'','','','','']]
+    );
+
+    const searchBar=`<div class="bar ended-bar">
+      <input id="ended-search" placeholder="Search session, representative, position, office..." value="${e(s.endedQ||'')}">
+      <select id="ended-status" aria-label="Filter by attendance status">
+        <option value="">All: Status</option>
+        ${STATUSES.map(x=>`<option value="${e(x)}" ${stFilter===x?'selected':''}>${e(x)}</option>`).join('')}
+      </select>
+      <input type="date" id="ended-date" aria-label="Filter by session date" value="${e(dtFilter)}">
+      ${hasFilter?'<button type="button" class="alt" id="ended-clear">Clear</button>':''}
+      ${PSC.user?.role!=='Staff'?'<button type="button" class="alt" id="ended-csv">Export CSV</button><button type="button" class="alt" onclick="print()">Print</button>':''}
+    </div>`;
+
+    if(!ended.length){
+      return `<section class="ended-ses-box" aria-label="Ended Sessions">
+        <div class="ended-ses-hdr"><h3>Ended Sessions &amp; Participating Representatives (0)</h3></div>
+        ${searchBar}
+        <p class="att-muted ended-empty">No ended sessions yet. Once an Administrator ends a parliamentary session, the session record and participating representatives will appear here.</p>
+      </section>`;
+    }
+
+    if(!filtered.length){
+      return `<section class="ended-ses-box" aria-label="Ended Sessions">
+        <div class="ended-ses-hdr">
+          <h3>Ended Sessions &amp; Participating Representatives (0 of ${ended.length})</h3>
+          <small class="att-muted">Completed parliamentary sessions and their attendance / participation records</small>
+        </div>
+        ${searchBar}
+        <p class="att-muted ended-empty">No ended sessions or participating representatives match your search filters.</p>
+      </section>`;
+    }
+
+    const perPage=1,totalPages=filtered.length||1;
+    const page=Math.min(Math.max(1,s.endedPage||1),totalPages);
+    s.endedPage=page;
+    const startIdx=(page-1)*perPage;
+    const pageItems=filtered.slice(startIdx,startIdx+perPage);
+
+    const cards=pageItems.map(({ses,sesAtt,participants},idx)=>{
       const attendedCnt=sesAtt.filter(a=>a.status==='Present'||a.status==='Late').length;
       const absentCnt=sesAtt.filter(a=>a.status==='Absent').length;
 
@@ -852,12 +946,13 @@ const AttBoard=(()=>{
 
     return `<section class="ended-ses-box" aria-label="Ended Sessions">
       <div class="ended-ses-hdr">
-        <h3>Ended Sessions &amp; Participating Representatives (${ended.length})</h3>
+        <h3>Ended Sessions &amp; Participating Representatives (${hasFilter?`${filtered.length} of ${ended.length}`:ended.length})</h3>
         <small class="att-muted">Completed parliamentary sessions and their attendance / participation records</small>
       </div>
+      ${searchBar}
       <div class="ended-list">${cards}</div>
       <div class="ended-pager" id="ended-pager">
-        <span class="att-muted">Session ${page} of ${ended.length}</span>
+        <span class="att-muted">Session ${page} of ${filtered.length}</span>
         <div class="ended-pg-btns">
           <button type="button" class="alt" data-ep="${page-1}" ${page<=1?'disabled':''}>Previous</button>
           ${pageBtns}
@@ -873,8 +968,8 @@ const AttBoard=(()=>{
 PSC.scanQR=()=>AttBoard.renderScanner();
 PSC.stopScanner=()=>AttBoard.stopScanner();
 
-PSC.register('attendance',{title:'Attendance Tracker',one:'attendance record',title1:'status',noAdd:true,hideActions:()=>PSC.user?.role==='Staff',cols:['date','session','member','status'],
+PSC.register('attendance',{title:'Attendance Tracker',one:'attendance record',title1:'status',noAdd:true,noList:true,hideActions:()=>PSC.user?.role==='Staff',cols:['date','session','member','status'],
  fields:[F('date','Date',{type:'date',req:1}),F('session','Meeting or Session',{ref:'sessions',req:1}),F('member','Representative',{ref:'representatives',req:1}),F('status','Status',{options:STATUSES,req:1})],
  check:(r,o)=>o.some(x=>x.session===r.session&&x.member===r.member)&&'Attendance is already recorded for this member and meeting.',
- top(){const a=DB.get('attendance'),m=DB.get('representatives');return `${AttBoard.renderHtml()}${AttBoard.renderEndedSessions()}<div class="cards">${[['Total Members',m.length],...STATUSES.map(s=>[s,a.filter(x=>x.status===s).length]),['Attendance',rate(a)]].map(([t,v])=>`<div class="card">${t}<b>${v}</b></div>`).join('')}</div><details class="att-summary"><summary>Summary by representative</summary><div class="scroll"><table><tr><th>Representative</th>${STATUSES.map(s=>`<th>${s}</th>`).join('')}<th>Rate</th></tr>${m.map(p=>{const x=a.filter(y=>y.member===p.id);return `<tr><td>${PSC.esc(p.name)}</td>${STATUSES.map(s=>`<td>${x.filter(y=>y.status===s).length}</td>`).join('')}<td>${rate(x)}</td></tr>`}).join('')}</table></div></details>`},
+ top(){return `${AttBoard.renderHtml()}${AttBoard.renderEndedSessions()}`},
  after(){AttBoard.bind()}});
